@@ -1,0 +1,110 @@
+# Destroy the GPU stack. Independent of Infra down. The VPN server, the
+# gpu-server certificate, and /openvpn/gpu/jan-api-key stay. A model
+# volume stays only when GPU_RETAIN_MODEL_CACHE is true. Type destroy in
+# the confirm box. The production environment is the approval gate.
+
+name: GPU Infra down
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type destroy to tear down the GPU server."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openvpn-gpu
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    name: Destroy gpu stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_IN_AUTOMATION: "true"
+      AWS_REGION: us-west-2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM" != "destroy" ]; then
+            echo "Refusing to destroy. Re-run GPU Infra down and type destroy in the confirm box." >&2
+            exit 1
+          fi
+
+      - name: Check deploy role variable
+        env:
+          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ROLE_ARN" ]; then
+            echo "Set the repository variable AWS_DEPLOY_ROLE_ARN to the deploy_role_arn output from infra/bootstrap." >&2
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-west-2
+          role-session-name: openvpn-gpu-down
+
+      - name: Set up OpenTofu
+        uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version_file: infra/.opentofu-version
+          tofu_wrapper: false
+
+      - name: Set GPU settings
+        env:
+          GPU_USE_SPOT: ${{ vars.GPU_USE_SPOT }}
+          GPU_RETAIN_MODEL_CACHE: ${{ vars.GPU_RETAIN_MODEL_CACHE }}
+          GPU_MODEL_URL: ${{ vars.GPU_MODEL_URL }}
+          GPU_MAX_RUNTIME_HOURS: ${{ vars.GPU_MAX_RUNTIME_HOURS }}
+          GPU_IDLE_SHUTDOWN_MINUTES: ${{ vars.GPU_IDLE_SHUTDOWN_MINUTES }}
+          GPU_SPOT_MAX_PRICE: ${{ vars.GPU_SPOT_MAX_PRICE }}
+        run: |
+          set -euo pipefail
+          bash scripts/gpu-tf-vars.sh >>"$GITHUB_ENV"
+
+      - name: Destroy
+        working-directory: infra/gpu
+        run: |
+          set -euo pipefail
+          tofu init -input=false
+          if [ "${TF_VAR_retain_model_cache}" = "true" ]; then
+            echo "GPU_RETAIN_MODEL_CACHE is true. The model volume stays. The instance and the root disk go."
+            mapfile -t addrs < <(tofu state list)
+            args=()
+            for addr in "${addrs[@]}"; do
+              case "$addr" in
+                aws_ebs_volume.model_cache|aws_ebs_volume.model_cache\[*\])
+                  continue
+                  ;;
+              esac
+              args+=("-target=${addr}")
+            done
+            if [ "${#args[@]}" -eq 0 ]; then
+              echo "Nothing to destroy."
+            else
+              tofu destroy -input=false -auto-approve -lock-timeout=10m "${args[@]}"
+            fi
+          else
+            echo "GPU_RETAIN_MODEL_CACHE is not true. Destroy removes the instance, the root disk, and a model volume if one is in state."
+            tofu destroy -input=false -auto-approve -lock-timeout=10m
+          fi
+          echo "Left in SSM: /openvpn/gpu/jan-api-key and the gpu-server client certificate. GPU Infra down does not print or delete them."

@@ -29,6 +29,7 @@ The CA lasts 10 years. Server and client certificates last 5 years. There is no 
 | --- | --- | --- |
 | `infra/bootstrap` | Local file on the machine that applied it | Yes. State bucket, deploy role, monthly budget, Elastic IP. It looks up GoNetLogo's existing DNS zone and does not create one |
 | `infra/vpn` | S3 bucket from bootstrap, locked with an S3 lockfile (`use_lockfile`, no DynamoDB) | No. Security group, instance in the default VPC, the Elastic IP association, A record, log group. The GoNetLogo app stack owns the peering and its routes |
+| `infra/gpu` | Same bucket, key `gpu/terraform.tfstate`, same lockfile | No. One GPU instance, its security group, and its role. No Elastic IP. A model volume stays only when `retain_model_cache` is true |
 
 The PKI is not in either state. `scripts/openvpn-client.sh` stores it in SSM Parameter Store as Standard SecureString parameters (the free tier). Secrets Manager would be about $0.40 per secret per month, and a client needs several secrets. Standard parameters are limited to 4096 bytes, which covers these EC certificates, the tls-crypt key, and a CRL for a small number of clients.
 
@@ -48,7 +49,7 @@ Traffic between VPN clients, and from clients into the peered VPC, is forwarded 
 | --- | --- |
 | `10.8.0.0/24` | Tunnel. Pushed to clients. Not a default route |
 | `10.8.0.1` | The server |
-| `10.8.0.10`–`10.8.0.199` | Static clients (`ifconfig-push`). Suggested: `windows-pc` = `.10`, `linux-box` = `.11` |
+| `10.8.0.10`–`10.8.0.199` | Static clients (`ifconfig-push`). Taken: `windows-pc` `.10`, `linux-box` `.11`, `mac-mini` `.12`, `desktop-crnncuc` `.13`, `gpu-server` `.14` |
 | `10.8.0.200`–`10.8.0.249` | Dynamic fallback only, if a certificate connects before its CCD file exists |
 | `172.31.0.0/16` | Account default VPC `vpc-02297ce9cfb0e105d`. The instance lives in the `us-west-2a` subnet. This stack does not create the VPC. Clients are not given a route to it |
 | `10.20.0.0/16` | GoNetLogo VPC CIDR. Pushed to clients when `peer_gonetlogo` is true, whether or not that VPC is up. The GoNetLogo stack owns the peering. Does not overlap the default VPC or the tunnel |
@@ -64,7 +65,7 @@ Profiles say `remote vpn.app.sapienexmachina.si 1194 udp` and `resolv-retry infi
 
 List-price sketch for `us-west-2`, 730 hours in a month. Not a bill.
 
-**Torn down** (bootstrap left in place, including the Elastic IP, PKI sitting in SSM): about **$3.60 a month**.
+**Torn down** (bootstrap left in place, including the Elastic IP, PKI sitting in SSM): about **$3.60 a month**. The GPU stack is not in this figure. Off, with no retained model volume, it adds nothing. Its price is under GPU model server.
 
 The Elastic IP is the charge. A public IPv4 is about $0.005 per hour, about $3.60 a month, whether or not an instance is attached. Infra down leaves the allocation in place so the address does not change. Releasing it, which is a separate bootstrap destroy described under Full teardown, drops that charge to zero. There is no hosted zone in this repo. The name `vpn.app.sapienexmachina.si` is one A record in the zone GoNetLogo already pays for (`app.sapienexmachina.si`, about $0.50 a month on that other stack). S3 state and SSM standard parameters are cents or free. The budget, if it is one of the account's first two, is free.
 
@@ -250,6 +251,8 @@ Editing `access.yaml` changes user-data. The next Infra up replaces the instance
 
 `to: vpn-server` is the tunnel address `10.8.0.1`, which is input to the server rather than a forwarded packet. Those rules allow TCP 22 on `tun0` only. The current list is `desktop-crnncuc` (`10.8.0.13`) and `linux-box` (`10.8.0.11`). Other clients, including the dynamic pool, are dropped and logged the same way as other denied forwards.
 
+`gpu-server` (`10.8.0.14`) accepts TCP 1337 from `linux-box`, `windows-pc`, `mac-mini`, and `desktop-crnncuc`, and TCP 22 from `linux-box` and `desktop-crnncuc`. Editing `access.yaml` still replaces the VPN instance on the next Infra up. The GPU stack does not push those rules itself.
+
 ### SSH to the server
 
 The account is `ec2-user`, the Amazon Linux default. From a connected client that the allowlist names:
@@ -379,7 +382,7 @@ Left in place: the state bucket and the vpn state file, the deploy role, the bud
 
 ## Full teardown
 
-Destroy the vpn stack first so the A record is removed while the role can still change it, and so the Elastic IP is detached before bootstrap tries to release it. The vpn state lives in the bucket bootstrap owns. Bootstrap does not delete `app.sapienexmachina.si`. Destroying bootstrap releases the Elastic IP. That is the step that changes the public address. A later bootstrap apply allocates a new one.
+Destroy the GPU stack first, then the vpn stack. GPU Infra down with `GPU_RETAIN_MODEL_CACHE` not set to `true` also deletes a retained model volume. The vpn destroy removes the A record while the role can still change it, and detaches the Elastic IP before bootstrap tries to release it. The parameter delete below includes `/openvpn/gpu/jan-api-key`. The vpn state lives in the bucket bootstrap owns. Bootstrap does not delete `app.sapienexmachina.si`. Destroying bootstrap releases the Elastic IP. That is the step that changes the public address. A later bootstrap apply allocates a new one.
 
 ```bash
 cd infra/vpn
@@ -417,9 +420,145 @@ tofu destroy -target=aws_ssm_parameter.eip_allocation_id -target=aws_eip.vpn
 
 The parameter has to go too. It holds the allocation id. The next `tofu apply` in `infra/bootstrap` allocates a different address, and the next Infra up attaches that new one. Do this only when the address should change. The deploy role cannot release the address.
 
+## GPU model server
+
+A separate stack, `infra/gpu`, launches one `g6e.2xlarge` (1x L40S, 48 GB, 8 vCPU) in the same default VPC and the `us-west-2a` subnet. It joins the tunnel as its own client, `gpu-server` at `10.8.0.14`, and serves an OpenAI-compatible `/v1` on TCP 1337 bound to that address. Spot is the default: one-time, terminate on interruption, maximum price $1.00 per hour. On-demand is `GPU_USE_SPOT=false`. The spot quota in this account is 8 vCPU, so this is the only GPU box.
+
+**GPU Infra up** and **GPU Infra down** are their own workflow_dispatch workflows. They do not apply or destroy `infra/vpn`, and they do not share its concurrency group. GPU Infra up exits immediately if the VPN instance is not running. It still does not install `access.yaml`. That file is on the VPN server, so Infra up has to run after this change or the new rules are not there.
+
+There is no Elastic IP. The instance gets a subnet public address so it can reach SSM, apt, GitHub, and Hugging Face, and that address is released when the instance terminates. The API is not on the public address. The security group has no ingress. Clients reach `10.8.0.14` through the tunnel.
+
+The instance dials the VPN server's current private address, not the public name. Its own public address changes on every launch, so `allowed_cidrs` cannot name it. Infra up adds UDP 1194 from `172.31.0.0/16` on the VPN security group for that path. A certificate is still required. The GPU role can describe instances so a replaced VPN server is picked up without a new GPU launch. It cannot read the CA key or any other client's key.
+
+### What serves the API
+
+Jan's desktop Local API Server is the thing John's other machines already call: OpenAI-compatible `/v1`, port 1337, bearer token. Jan's CLI (`jan serve`, since 0.7.8) can serve a model from a terminal, and it was not used here. The documented way to install that CLI is to launch the desktop app once. Since Jan 0.8.0 the CLI accepts `--n-gpu-layers` and then ignores it; GPU offload comes from a preset the desktop app writes. `--api-key` puts the bearer token on the process command line. The documented bind is localhost.
+
+This stack runs `llama-server` from llama.cpp build `b12977`, the CUDA 12.8 Ubuntu binary, which is the engine Jan uses under that API. The unit is:
+
+- `--host 10.8.0.14 --port 1337`
+- `--api-key-file` so the bearer token is not a process argument
+- `--n-gpu-layers all` and `--flash-attn on` so the L40S actually does the work
+- `--no-webui` so port 1337 is the API only
+- `--parallel 1` and `--ctx-size 16384`
+
+The default model is Qwen2.5-32B-Instruct at Q5_K_M, one file of about 22 GB from `bartowski/Qwen2.5-32B-Instruct-GGUF`. A 32B Q5 leaves room on 48 GB for that context. `GPU_MODEL_URL` replaces the URL. The id clients send is `qwen2.5-32b-instruct` unless `model_alias` is changed.
+
+The image is the current AWS Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04), x86_64, looked up with a data source. It already has the NVIDIA driver and CUDA, and it supports G6e. Ubuntu 24.04 is the glibc that binary needs. There is no Packer image. Baking the model into an AMI would keep a large snapshot on the bill while the GPU is off, and the model URL is a variable. The optional model volume is how a second boot skips the download. The account name on the image is `ubuntu`.
+
+### Grok Bot
+
+There is no documented headless installer that registers a Linux machine with Grok Bot. The published install is the desktop app (`.deb`, `.rpm`, or AppImage) and sign-in is the Cursor account in that app. See the [download page](https://cursor.com/download/bot), [Get started](https://docs.x.ai/grok-bot/get-started), and [Deploy Grok Bot](https://docs.x.ai/grok-bot/deployment). This stack does not download an installer and does not invent one.
+
+After the tunnel and the SSH rules are in place, from `linux-box` (`10.8.0.11`) or `desktop-crnncuc` (`10.8.0.13`):
+
+```bash
+ssh ubuntu@10.8.0.14
+```
+
+That session is the manual step: install the official Linux package, then sign in. The same `VPN_SSH_AUTHORIZED_KEYS` public keys used for `ec2-user` on the VPN server are installed for `ubuntu` here. An empty variable leaves sshd unchanged. Session Manager still works. An SSM session does not count as activity for the idle shutdown. An SSH session on port 22 does.
+
+`access.yaml` allows TCP 1337 from `linux-box`, `windows-pc`, `mac-mini`, and `desktop-crnncuc`, and TCP 22 from `linux-box` and `desktop-crnncuc` only.
+
+### Cost
+
+us-west-2 list prices, checked against the public price list around 2026-12-03. Not a bill. The spot price that day was about $0.65 per hour in us-west-2 (about $0.63 to $0.65 depending on the hour). On-demand was $2.242 per hour.
+
+| State | About |
+| --- | --- |
+| Off, no model volume | $0. No Elastic IP, and the root disk is deleted with the instance |
+| Off, 100 GB model volume retained | $8 a month (gp3 at $0.08 per GB-month) |
+| Spot, running | about $0.68 an hour: instance about $0.65, public IPv4 $0.005, 200 GB gp3 about $0.022 |
+| On-demand, running | about $2.27 an hour |
+| Default safety net, spot | at most about 8 hours, about $5.50, then the instance terminates |
+| Left on all month, spot, both limits disabled | about $500. The existing $15 budget alerts. Do not raise it to hide a forgotten GPU |
+
+The spot bid stops at $1.00 per hour. Above that, the launch fails instead of paying toward the on-demand price. Set `GPU_USE_SPOT` to `false` when you want on-demand on purpose. Both the GPU and the VPN server are in `us-west-2a`, so tunnel traffic stays in one zone. The model download is inbound. A forgotten box is stopped by two guest checks, and `shutdown -h now` terminates the instance:
+
+- `max_runtime_hours` (default 8, `GPU_MAX_RUNTIME_HOURS`) starts at boot, including the download. 0 disables it.
+- `idle_shutdown_minutes` (default 60, `GPU_IDLE_SHUTDOWN_MINUTES`) starts once `/health` answers. Traffic on the tunnel to TCP 1337 or TCP 22, or an established session on those ports, resets it. 0 disables it. The max runtime still applies.
+
+### After this change is merged
+
+From an administrator shell, then the workflows, in this order:
+
+```bash
+cd infra/bootstrap
+tofu init
+tofu apply
+```
+
+That apply lets the deploy role create the `openvpn-gpu` role. It does not replace the VPN instance. GPU Infra up fails on IAM until it has been run.
+
+Issue the client. The profile is not required on the GPU; the instance reads SSM. Do not commit a `.ovpn`.
+
+```bash
+./scripts/openvpn-client.sh add gpu-server --ip 10.8.0.14
+```
+
+Or Actions → **VPN client** → add, name `gpu-server`, ip `10.8.0.14`.
+
+Actions → **Infra up**. `access.yaml` is in the VPN user-data, so this replaces the VPN instance. Reconnect clients afterward. The same apply opens UDP 1194 from the default VPC. GPU Infra up does not do either of those.
+
+Optional repository variables (Settings → Secrets and variables → Actions → Variables, not secrets):
+
+| Name | Default when unset |
+| --- | --- |
+| `GPU_USE_SPOT` | `true` |
+| `GPU_RETAIN_MODEL_CACHE` | `false` |
+| `GPU_MODEL_URL` | the Qwen2.5-32B Q5_K_M URL in `infra/gpu/variables.tf` |
+| `GPU_MAX_RUNTIME_HOURS` | `8` |
+| `GPU_IDLE_SHUTDOWN_MINUTES` | `60` |
+| `GPU_SPOT_MAX_PRICE` | `1.00` |
+
+`VPN_SSH_AUTHORIZED_KEYS` is the existing variable. Set it before GPU Infra up if you want SSH.
+
+Actions → **GPU Infra up**. It checks that the VPN instance is running and that `gpu-server` is active, creates `/openvpn/gpu/jan-api-key` when that SecureString is missing, and does not print the value. The apply returns when the instance is running. The model download and the load into the GPU happen in cloud-init after that. The first boot is the long one.
+
+From an admin shell, or from the workflow's instance id:
+
+```bash
+cd infra/gpu
+tofu init
+aws ssm start-session --target "$(tofu output -raw instance_id)"
+```
+
+On the instance, `sudo tail -f /var/log/cloud-init-output.log` and `systemctl status gpu-api`. The log line `gpu: API is ready` means curl can work. The log does not contain the API key.
+
+### Call the API
+
+On the admin shell, write the key to a file and copy that file to a client the same way you copy a profile. Do not commit it, and do not paste it into Actions, a pull request, or chat.
+
+```bash
+umask 077
+aws ssm get-parameter --region us-west-2 --name /openvpn/gpu/jan-api-key \
+  --with-decryption --query Parameter.Value --output text > jan-api-key
+```
+
+From `linux-box`, `windows-pc`, `mac-mini`, or `desktop-crnncuc`, with the tunnel up:
+
+```bash
+curl -sS --max-time 30 http://10.8.0.14:1337/v1/models \
+  -H "Authorization: Bearer $(cat jan-api-key)"
+curl -sS --max-time 120 http://10.8.0.14:1337/v1/chat/completions \
+  -H "Authorization: Bearer $(cat jan-api-key)" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen2.5-32b-instruct","messages":[{"role":"user","content":"Say hello in one sentence."}]}'
+```
+
+A JSON model list means the API answered. `Connection refused` means the tunnel reached the box and nothing is listening yet (cloud-init is still downloading or loading). A timeout means the VPN firewall, the tunnel, or the idle shutdown.
+
+### GPU Infra down
+
+Actions → **GPU Infra down** → type `destroy`.
+
+This does not stop the VPN server. It does not delete `/openvpn/gpu/jan-api-key` or the `gpu-server` certificate, so the next up keeps the same bearer token and the same client. With `GPU_RETAIN_MODEL_CACHE` unset or `false`, the model volume is deleted too. Set that variable to `true` before both up and down when the volume should survive. A spot interruption also deletes the root disk and leaves a retained volume billing until a down that does not keep it.
+
+Changing the model URL or the SSH keys changes user-data and replaces the instance on the next GPU Infra up. A newer Deep Learning AMI does not replace a box that is already running.
+
 ## Pull requests
 
-A pull request that touches `infra/`, `scripts/`, or these workflows runs `tofu fmt -check` and `tofu validate` on both stacks. `tofu plan` for the vpn stack runs only when the pull request is from this repository and `AWS_DEPLOY_ROLE_ARN` is set. Forks, and this repository before the variable exists, skip the plan instead of failing. The plan job uses the production environment, so a required reviewer approves it before AWS is called. If you mark checks as required, require fmt and validate. The plan job is skipped until the variable exists, and a skipped required check can block a merge.
+A pull request that touches `infra/`, `scripts/`, or these workflows runs `tofu fmt -check` and `tofu validate` on the bootstrap, vpn, and gpu stacks, and runs `scripts/test-access.sh` and `scripts/test-gpu.sh`. The gpu stack is not planned in GitHub. A plan needs the GPU permissions from a bootstrap apply, and it would offer to create the instance. `tofu plan` for the vpn stack runs only when the pull request is from this repository and `AWS_DEPLOY_ROLE_ARN` is set. Forks, and this repository before the variable exists, skip the plan instead of failing. The plan job uses the production environment, so a required reviewer approves it before AWS is called. If you mark checks as required, require fmt and validate. The plan job is skipped until the variable exists, and a skipped required check can block a merge.
 
 Bootstrap is not planned in GitHub. An empty local state on the runner would ask to create the bucket again. The plan looks up the default VPC, the existing hosted zone, and `/openvpn/network/eip-allocation-id`, so all three have to be there before a green plan. It does not look up the GoNetLogo VPC. A missing Elastic IP parameter fails the plan until bootstrap has been applied.
 
@@ -427,9 +566,9 @@ Bootstrap is not planned in GitHub. An empty local state on the runner would ask
 
 ## What the role can do
 
-The deploy role's trust policy is `sts:AssumeRoleWithWebIdentity` for the two subjects above and audience `sts.amazonaws.com`. Its policies cover the state bucket, the `openvpn-instance` role and instance profile (not its own trust policy), passing `openvpn-instance` and `openvpn-ami-builder` only to `ec2.amazonaws.com`, reading the `openvpn-ami-builder` instance profile, the security group and instance in us-west-2, associating and disassociating the Elastic IP, and building images. It can deregister an image and delete a snapshot only when that resource is tagged `project=openvpn`. The Build AMI workflow further limits itself to names starting with `openvpn-base-` and keeps the newest 3. The policy still lists creating and deleting a VPC peering connection and creating and deleting routes. The vpn stack no longer calls those actions. The GoNetLogo app stack owns the peering and its routes. It cannot create or delete a VPC, a subnet, an internet gateway, or a route table. It cannot allocate or release an Elastic IP. That stays on the administrator who applies bootstrap. In Route 53 it can call `ChangeResourceRecordSets` only on the existing `app.sapienexmachina.si` zone, and only when every name in the change is `vpn.app.sapienexmachina.si` and every type is `A`. It can read that zone's records so OpenTofu can refresh the one record. It cannot delete the zone or change `gonetlogo.app.sapienexmachina.si`. It can also read the public Amazon Linux AMI parameter and read and write SSM parameters under `/openvpn` (including `/openvpn/secrets`, because the client workflow writes keys, and `/openvpn/network/eip-allocation-id`, which bootstrap writes). KMS decrypt for parameters is limited to calls that SSM makes in this account. The image build can also use a key when EC2 calls KMS, and it can create a grant only for an AWS resource. A deny blocks IAM, S3, SSM, ECR, ECS, and log resources whose names start with `gonetlogo` or `sapienexmachina`, and blocks security-group edits and instance termination against resources tagged with those projects.
+The deploy role's trust policy is `sts:AssumeRoleWithWebIdentity` for the two subjects above and audience `sts.amazonaws.com`. Its policies cover the state bucket, the `openvpn-instance` and `openvpn-gpu` roles and instance profiles (not its own trust policy), passing `openvpn-instance`, `openvpn-gpu`, and `openvpn-ami-builder` only to `ec2.amazonaws.com`, reading the `openvpn-ami-builder` instance profile, the security group and instance in us-west-2, associating and disassociating the Elastic IP, and building images. It can deregister an image and delete a snapshot only when that resource is tagged `project=openvpn`. The Build AMI workflow further limits itself to names starting with `openvpn-base-` and keeps the newest 3. The policy still lists creating and deleting a VPC peering connection and creating and deleting routes. The vpn stack no longer calls those actions. The GoNetLogo app stack owns the peering and its routes. It cannot create or delete a VPC, a subnet, an internet gateway, or a route table. It cannot allocate or release an Elastic IP. That stays on the administrator who applies bootstrap. In Route 53 it can call `ChangeResourceRecordSets` only on the existing `app.sapienexmachina.si` zone, and only when every name in the change is `vpn.app.sapienexmachina.si` and every type is `A`. It can read that zone's records so OpenTofu can refresh the one record. It cannot delete the zone or change `gonetlogo.app.sapienexmachina.si`. It can also read the public Amazon Linux AMI parameter and read and write SSM parameters under `/openvpn` (including `/openvpn/secrets`, because the client workflow writes keys, and `/openvpn/network/eip-allocation-id`, which bootstrap writes). KMS decrypt for parameters is limited to calls that SSM makes in this account. The image build can also use a key when EC2 calls KMS, and it can create a grant only for an AWS resource. A deny blocks IAM, S3, SSM, ECR, ECS, and log resources whose names start with `gonetlogo` or `sapienexmachina`, and blocks security-group edits and instance termination against resources tagged with those projects.
 
-The instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/pki/*` and `/openvpn/clients/*`, decrypt via SSM, and write to the one log group. It cannot read `/openvpn/secrets`.
+The VPN instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/pki/*` and `/openvpn/clients/*`, decrypt via SSM, and write to the one log group. It cannot read `/openvpn/secrets`. The deploy role can also create, delete, and pass `openvpn-gpu`. That instance role is separate. It can read the `gpu-server` certificate and key, the CA certificate, the tls-crypt key, and `/openvpn/gpu/jan-api-key`. It cannot read the CA key or another client's key.
 
 ## Troubleshooting
 
@@ -447,4 +586,10 @@ The instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/pki/*
 - **Home internet died after connecting.** The profile or the server is pushing `redirect-gateway`. Neither file in this repo does. Disconnect and check the imported profile.
 - **Revoke did not drop a live session.** The sync timer restarts OpenVPN within about a minute of the CRL change. `sudo systemctl restart openvpn-server@server` from Session Manager does it immediately.
 - **PKI lock is held.** Another add, revoke, or init is running, or a runner was killed. Wait 15 minutes, or delete the SSM parameter `/openvpn/secrets/lock` if you are sure nothing else is writing the CA.
-- **Budget mail never arrives.** Open the confirmation link AWS sent to `budget_email`.
+- **Budget mail never arrives.** Open the confirmation link AWS sent to `budget_email`. A running GPU trips the $15 budget on purpose.
+- **GPU Infra up says the VPN server is not running.** Run Infra up and wait until the `openvpn` instance is running. GPU Infra up does not start it.
+- **GPU Infra up says gpu-server is not active.** Add the client at `10.8.0.14`, then run it again. The workflow does not print the client key.
+- **The instance is up and curl times out.** Infra up has not been run since `access.yaml` gained the `gpu-server` rules, or the client tunnel is down. `Connection refused` means the packet arrived and `gpu-api` is not listening yet.
+- **GPU Infra up failed on iam:PassRole or iam:CreateRole for openvpn-gpu.** Bootstrap has not been applied since that permission was added. `cd infra/bootstrap` and `tofu apply`, then run GPU Infra up again.
+- **Spot launch failed.** Capacity in `us-west-2a` was missing, or the price was above `spot_max_price` ($1.00 unless you changed it). Retry GPU Infra up, or set `GPU_USE_SPOT` to `false` to pay on-demand.
+- **The box shut itself down.** The idle timer or the 8 hour limit ran. SSM does not count as activity. SSH to port 22 and calls to port 1337 do. GPU Infra up launches another one.

@@ -20,7 +20,10 @@ data "aws_subnets" "default_public" {
   }
 }
 
-# UDP 1194 only. There is no SSH rule. Administration is Session Manager.
+# UDP 1194 from allowed_cidrs, and from the default VPC so the GPU
+# client can reach this server's private address. The GPU's public
+# address changes every launch, so the public allowlist cannot name it.
+# There is no SSH rule. Administration is Session Manager.
 # Egress stays open so the instance can reach SSM, package mirrors, and,
 # after masquerade, private addresses in a peered VPC.
 resource "aws_security_group" "vpn" {
@@ -35,6 +38,14 @@ resource "aws_security_group" "vpn" {
     to_port     = 1194
     protocol    = "udp"
     cidr_blocks = var.allowed_cidrs
+  }
+
+  ingress {
+    description = "OpenVPN from the default VPC"
+    from_port   = 1194
+    to_port     = 1194
+    protocol    = "udp"
+    cidr_blocks = [data.aws_vpc.default.cidr_block]
   }
 
   egress {

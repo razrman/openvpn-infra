@@ -53,6 +53,7 @@ python3 "$root/scripts/render-access.py" \
   "$root/infra/vpn/access.yaml" "$tmp/clients.json" 10.20.0.0/16 10.8.0 199 \
   >"$tmp/rules" 2>"$tmp/warn"
 grep -q "client mac-mini is not active" "$tmp/warn" || fail "missing mac-mini should warn"
+grep -q "client gpu-server is not active" "$tmp/warn" || fail "missing gpu-server should warn"
 grep -q -- '-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' "$tmp/rules" || fail "established"
 grep -q -- '-d 10.8.0.10 -s 10.8.0.11 -p tcp --dport 1337' "$tmp/rules" || fail "jan rule"
 grep -q -- '-s 10.8.0.11 -d 10.8.0.10 -p icmp --icmp-type echo-request' "$tmp/rules" || fail "echo"
@@ -75,6 +76,9 @@ if grep -q -- '-s 10.8.0.10 -p tcp --dport 22' "$tmp/rules"; then
 fi
 if grep -E -q 'from_port[[:space:]]*=[[:space:]]*22' "$root/infra/vpn/network.tf"; then
   fail "security group must not open port 22"
+fi
+if grep -E -q 'from_port[[:space:]]*=[[:space:]]*22' "$root/infra/gpu/network.tf"; then
+  fail "GPU security group must not open port 22"
 fi
 
 empty_keys="$(VPN_SSH_AUTHORIZED_KEYS='' bash "$root/scripts/ssh-authorized-keys.sh")"
@@ -110,5 +114,30 @@ if python3 "$root/scripts/render-access.py" \
   fail "bad proto should fail"
 fi
 grep -q "proto must be tcp or udp" "$tmp/bad.err" || fail "proto error text"
+
+cat >"$tmp/gpu-clients.json" <<'EOF'
+{"linux-box":"10.8.0.11","windows-pc":"10.8.0.10","desktop-crnncuc":"10.8.0.13","mac-mini":"10.8.0.12","gpu-server":"10.8.0.14"}
+EOF
+python3 "$root/scripts/render-access.py" \
+  "$root/infra/vpn/access.yaml" "$tmp/gpu-clients.json" 10.20.0.0/16 10.8.0 199 \
+  >"$tmp/gpu.rules" 2>"$tmp/gpu.err"
+if grep -q "not active" "$tmp/gpu.err"; then
+  cat "$tmp/gpu.err" >&2
+  fail "active clients should not warn"
+fi
+for src in 10.8.0.11 10.8.0.10 10.8.0.12 10.8.0.13; do
+  grep -q -- "-d 10.8.0.14 -s ${src} -p tcp --dport 1337" "$tmp/gpu.rules" || fail "api from ${src}"
+done
+grep -q -- '-d 10.8.0.14 -s 10.8.0.11 -p tcp --dport 22' "$tmp/gpu.rules" || fail "ssh from linux-box to gpu"
+grep -q -- '-d 10.8.0.14 -s 10.8.0.13 -p tcp --dport 22' "$tmp/gpu.rules" || fail "ssh from desktop to gpu"
+if grep -q -- '-d 10.8.0.14 -s 10.8.0.10 -p tcp --dport 22' "$tmp/gpu.rules"; then
+  fail "windows-pc must not ssh to gpu-server"
+fi
+if grep -q -- '-d 10.8.0.14 -s 10.8.0.12 -p tcp --dport 22' "$tmp/gpu.rules"; then
+  fail "mac-mini must not ssh to gpu-server"
+fi
+if grep -q -- '-s 10.8.0.10 -d 10.8.0.11 -p tcp' "$tmp/gpu.rules"; then
+  fail "windows-pc must not open tcp to linux-box"
+fi
 
 echo "test-access: ok"

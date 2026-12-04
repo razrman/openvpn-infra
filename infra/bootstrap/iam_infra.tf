@@ -1,6 +1,7 @@
 data "aws_iam_policy_document" "infra" {
-  # The instance role only. This statement does not cover
-  # openvpn-github-deploy, so a workflow cannot rewrite its own trust.
+  # The VPN instance role and the GPU instance role. This statement
+  # does not cover openvpn-github-deploy, so a workflow cannot rewrite
+  # its own trust.
   statement {
     sid    = "InstanceRole"
     effect = "Allow"
@@ -33,14 +34,19 @@ data "aws_iam_policy_document" "infra" {
     resources = [
       "arn:aws:iam::${var.account_id}:instance-profile/openvpn-instance",
       "arn:aws:iam::${var.account_id}:role/openvpn-instance",
+      "arn:aws:iam::${var.account_id}:instance-profile/openvpn-gpu",
+      "arn:aws:iam::${var.account_id}:role/openvpn-gpu",
     ]
   }
 
   statement {
-    sid       = "PassInstanceRole"
-    effect    = "Allow"
-    actions   = ["iam:PassRole"]
-    resources = ["arn:aws:iam::${var.account_id}:role/openvpn-instance"]
+    sid     = "PassInstanceRole"
+    effect  = "Allow"
+    actions = ["iam:PassRole"]
+    resources = [
+      "arn:aws:iam::${var.account_id}:role/openvpn-instance",
+      "arn:aws:iam::${var.account_id}:role/openvpn-gpu",
+    ]
 
     condition {
       test     = "StringEquals"
@@ -104,7 +110,9 @@ data "aws_iam_policy_document" "infra" {
   # cannot release one. It can associate and disassociate the address
   # bootstrap allocated. The peering and route actions below stay on
   # this policy. infra/vpn no longer calls them. The GoNetLogo app stack
-  # owns the peering and its routes.
+  # owns the peering and its routes. The GPU stack uses these same EC2
+  # actions, including RunInstances with spot market options. It does
+  # not call RequestSpotInstances.
   statement {
     sid    = "NetworkAndInstance"
     effect = "Allow"

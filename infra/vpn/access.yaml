@@ -23,3 +23,29 @@ rules:
     to: vpn-server
     proto: tcp
     port: 22
+  # gpu-server is 10.8.0.14. Port 1337 is the OpenAI-compatible API.
+  # Port 22 is SSH for linux-box and desktop-crnncuc only.
+  - from: linux-box
+    to: gpu-server
+    proto: tcp
+    port: 1337
+  - from: windows-pc
+    to: gpu-server
+    proto: tcp
+    port: 1337
+  - from: mac-mini
+    to: gpu-server
+    proto: tcp
+    port: 1337
+  - from: desktop-crnncuc
+    to: gpu-server
+    proto: tcp
+    port: 1337
+  - from: linux-box
+    to: gpu-server
+    proto: tcp
+    port: 22
+  - from: desktop-crnncuc
+    to: gpu-server
+    proto: tcp
+    port: 22

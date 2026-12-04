@@ -1,0 +1,68 @@
+#!/bin/bash
+# Certificates, the client key, and the API key are not in this file.
+# gpu-boot reads them from SSM. Do not run this under set -x.
+set -euo pipefail
+umask 022
+
+if [[ $- == *x* ]]; then
+  echo "gpu user-data: refusing to run under set -x" >&2
+  exit 1
+fi
+
+install -d -m 0755 /usr/local/sbin /etc/gpu /etc/openvpn/client /etc/systemd/system
+
+cat > /usr/local/sbin/gpu-boot <<'GPU_BOOT_END'
+${boot_script}
+GPU_BOOT_END
+chmod 0755 /usr/local/sbin/gpu-boot
+
+cat > /usr/local/sbin/gpu-watchdog <<'GPU_WATCHDOG_END'
+${watchdog_script}
+GPU_WATCHDOG_END
+chmod 0755 /usr/local/sbin/gpu-watchdog
+
+cat > /usr/local/sbin/gpu-vpn-remote <<'GPU_VPN_REMOTE_END'
+${vpn_remote_script}
+GPU_VPN_REMOTE_END
+chmod 0755 /usr/local/sbin/gpu-vpn-remote
+
+cat > /usr/local/sbin/gpu-vpn-health <<'GPU_VPN_HEALTH_END'
+${vpn_health_script}
+GPU_VPN_HEALTH_END
+chmod 0755 /usr/local/sbin/gpu-vpn-health
+
+cat > /usr/local/sbin/gpu-wait-vpn <<'GPU_WAIT_VPN_END'
+${wait_vpn_script}
+GPU_WAIT_VPN_END
+chmod 0755 /usr/local/sbin/gpu-wait-vpn
+
+cat > /usr/local/sbin/gpu-sshd-bind <<'GPU_SSHD_BIND_END'
+${sshd_bind_script}
+GPU_SSHD_BIND_END
+chmod 0755 /usr/local/sbin/gpu-sshd-bind
+
+cat > /etc/gpu/boot.env <<'GPU_ENV_END'
+VPN_IP="${vpn_ip}"
+CLIENT_NAME="${client_name}"
+AWS_REGION="${aws_region}"
+AWS_DEFAULT_REGION="${aws_region}"
+MODEL_URL="${model_url}"
+MODEL_ALIAS="${model_alias}"
+N_CTX="${n_ctx}"
+LLAMA_CPP_BUILD="${llama_cpp_build}"
+IDLE_SHUTDOWN_MINUTES="${idle_shutdown_minutes}"
+MAX_RUNTIME_HOURS="${max_runtime_hours}"
+RETAIN_MODEL_CACHE="${retain_model_cache}"
+MODEL_VOLUME_ID="${model_volume_id}"
+SSH_USER="ubuntu"
+GPU_ENV_END
+chmod 0644 /etc/gpu/boot.env
+
+%{ if trimspace(ssh_authorized_keys) != "" ~}
+cat > /etc/gpu/authorized_keys <<'GPU_SSH_END'
+${ssh_authorized_keys}
+GPU_SSH_END
+chmod 0600 /etc/gpu/authorized_keys
+%{ endif ~}
+
+exec /usr/local/sbin/gpu-boot
