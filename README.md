@@ -490,6 +490,15 @@ tofu apply
 
 That apply lets the deploy role create the `openvpn-gpu` role. It does not replace the VPN instance. GPU Infra up fails on IAM until it has been run.
 
+Spot also needs the account's EC2 Spot service-linked role, which the deploy role is not allowed to create. It is created once per account and is free. From the same administrator shell:
+
+```bash
+aws iam get-role --role-name AWSServiceRoleForEC2Spot >/dev/null 2>&1 \
+  || aws iam create-service-linked-role --aws-service-name spot.amazonaws.com
+```
+
+In account 457504029722 it was created on 2026-12-04.
+
 Issue the client. The profile is not required on the GPU; the instance reads SSM. Do not commit a `.ovpn`.
 
 ```bash
@@ -591,5 +600,6 @@ The VPN instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/p
 - **GPU Infra up says gpu-server is not active.** Add the client at `10.8.0.14`, then run it again. The workflow does not print the client key.
 - **The instance is up and curl times out.** Infra up has not been run since `access.yaml` gained the `gpu-server` rules, or the client tunnel is down. `Connection refused` means the packet arrived and `gpu-api` is not listening yet.
 - **GPU Infra up failed on iam:PassRole or iam:CreateRole for openvpn-gpu.** Bootstrap has not been applied since that permission was added. `cd infra/bootstrap` and `tofu apply`, then run GPU Infra up again.
+- **GPU Infra up failed with `AuthFailure.ServiceLinkedRoleCreationNotPermitted`.** The `AWSServiceRoleForEC2Spot` role does not exist yet. Create it once from an administrator shell (see After this change is merged), then run GPU Infra up again.
 - **Spot launch failed.** Capacity in `us-west-2a` was missing, or the price was above `spot_max_price` ($1.00 unless you changed it). Retry GPU Infra up, or set `GPU_USE_SPOT` to `false` to pay on-demand.
 - **The box shut itself down.** The idle timer or the 8 hour limit ran. SSM does not count as activity. SSH to port 22 and calls to port 1337 do. GPU Infra up launches another one.
