@@ -1,5 +1,5 @@
 output "instance_id" {
-  description = "Instance id for Session Manager. The public address is not a stable endpoint and is not an Elastic IP."
+  description = "Instance id. Readiness is the console line gpu: API is ready, or curl http://10.8.0.14:1337/health from a VPN client. The public address is not a stable endpoint and is not an Elastic IP."
   value       = aws_instance.gpu.id
 }
 
@@ -58,9 +58,9 @@ output "security_group_id" {
   value       = aws_security_group.gpu.id
 }
 
-output "use_spot" {
-  description = "True when the instance is a one-time spot request."
-  value       = var.use_spot
+output "instance_market_type" {
+  description = "Always spot. The instance precondition rejects any other market type."
+  value       = local.instance_market_type
 }
 
 output "model_volume_id" {
