@@ -1,9 +1,11 @@
-# fmt and validate both stacks on pull requests that touch infra.
-# Plan the vpn stack only when this repo (not a fork) has
-# AWS_DEPLOY_ROLE_ARN set. A missing role skips the plan job instead of
-# failing the pull request. Bootstrap is validated but not planned:
+# fmt and validate the bootstrap, vpn, and gpu stacks on pull requests
+# that touch infra. Plan the vpn stack only when this repo (not a fork)
+# has AWS_DEPLOY_ROLE_ARN set. A missing role skips the plan job instead
+# of failing the pull request. Bootstrap is validated but not planned:
 # its state is local to the machine that applied it, and a plan here
-# would show those resources as new.
+# would show those resources as new. The gpu stack is validated here
+# and is not planned. A plan needs the GPU IAM from a bootstrap apply,
+# and it would offer to create the instance.
 
 name: Infra plan
 
@@ -17,6 +19,8 @@ on:
       - ".github/workflows/infra-down.yml"
       - ".github/workflows/client.yml"
       - ".github/workflows/build-ami.yml"
+      - ".github/workflows/gpu-up.yml"
+      - ".github/workflows/gpu-down.yml"
       - "packer/**"
 
 permissions:
@@ -36,6 +40,12 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/allowed-cidrs.sh >/dev/null
+
+      - name: Render access rules
+        run: bash scripts/test-access.sh
+
+      - name: GPU scripts
+        run: bash scripts/test-gpu.sh
 
   fmt:
     name: fmt
@@ -63,6 +73,7 @@ jobs:
         stack:
           - bootstrap
           - vpn
+          - gpu
     steps:
       - name: Checkout
         uses: actions/checkout@v7

@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# GPU helper scripts against a fake AWS CLI, plus static checks that the
+# boot path does not put secrets on a command line. No network and no
+# real credentials. A generated API key is never printed, including when
+# a check fails.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() {
+  echo "test-gpu: $*" >&2
+  exit 1
+}
+
+cat >"$tmp/aws" <<'PY'
+#!/usr/bin/env python3
+import os
+import sys
+
+args = sys.argv[1:]
+key_path = os.environ["FAKE_KEY_OUT"]
+mode = os.environ.get("FAKE_MODE", "ready")
+
+def flag(name):
+    if name not in args:
+        return ""
+    return args[args.index(name) + 1]
+
+def key_text():
+    if os.path.exists(key_path) and os.path.getsize(key_path) > 0:
+        with open(key_path, encoding="utf-8") as handle:
+            return handle.read()
+    return None
+
+if args[:2] == ["ec2", "describe-instances"]:
+    count = "0" if mode == "no-vpn" else "1"
+    sys.stdout.write(count + "\n")
+    sys.exit(0)
+
+if args[:2] == ["ssm", "get-parameter"]:
+    name = flag("--name")
+    if name.endswith("/status"):
+        if mode == "no-client":
+            sys.stderr.write("An error occurred (ParameterNotFound) when calling the GetParameter operation\n")
+            sys.exit(254)
+        sys.stdout.write("active\n")
+        sys.exit(0)
+    if name == "/openvpn/gpu/jan-api-key":
+        if key_text() is None:
+            sys.stderr.write("An error occurred (ParameterNotFound) when calling the GetParameter operation\n")
+            sys.exit(254)
+        sys.stderr.write("An error occurred (ValidationException) when calling the GetParameter operation: The parameter is a SecureString and the WithDecryption flag is not set.\n")
+        sys.exit(254)
+    if name.endswith("/cert") or name.endswith("/key"):
+        if mode == "ready":
+            sys.stderr.write("An error occurred (ValidationException) when calling the GetParameter operation: The parameter is a SecureString and the WithDecryption flag is not set.\n")
+            sys.exit(254)
+        sys.stderr.write("An error occurred (ParameterNotFound) when calling the GetParameter operation\n")
+        sys.exit(254)
+    sys.stderr.write("unexpected get\n")
+    sys.exit(2)
+
+if args[:2] == ["ssm", "put-parameter"]:
+    if flag("--name") != "/openvpn/gpu/jan-api-key":
+        sys.stderr.write("unexpected put\n")
+        sys.exit(2)
+    if key_text() is not None:
+        sys.stderr.write("An error occurred (ParameterAlreadyExists) when calling the PutParameter operation\n")
+        sys.exit(254)
+    value = flag("--value")
+    if not value.startswith("file://"):
+        sys.stderr.write("value must be a file\n")
+        sys.exit(2)
+    with open(value[len("file://"):], encoding="utf-8") as handle:
+        data = handle.read()
+    with open(key_path, "w", encoding="utf-8") as handle:
+        handle.write(data)
+    sys.exit(0)
+
+sys.stderr.write("unexpected command\n")
+sys.exit(2)
+PY
+chmod 0755 "$tmp/aws"
+
+export PATH="$tmp:$PATH"
+export FAKE_KEY_OUT="$tmp/key"
+export AWS_REGION=us-west-2
+
+for script in \
+  "$root/infra/gpu/files/boot.sh" \
+  "$root/infra/gpu/files/gpu-watchdog.sh" \
+  "$root/infra/gpu/files/gpu-vpn-remote.sh" \
+  "$root/infra/gpu/files/gpu-vpn-health.sh" \
+  "$root/infra/gpu/files/gpu-wait-vpn.sh" \
+  "$root/infra/gpu/files/gpu-sshd-bind.sh" \
+  "$root/scripts/gpu-api-key.sh" \
+  "$root/scripts/gpu-preflight.sh" \
+  "$root/scripts/gpu-ssm-exists.sh" \
+  "$root/scripts/gpu-tf-vars.sh"
+do
+  bash -n "$script" || fail "syntax $script"
+done
+
+if grep -R -n -- '--with-decryption' \
+  "$root/.github/workflows" \
+  "$root/scripts/gpu-api-key.sh" \
+  "$root/scripts/gpu-preflight.sh" \
+  "$root/scripts/gpu-ssm-exists.sh" \
+  "$root/scripts/gpu-tf-vars.sh"; then
+  fail "workflow path must not decrypt SSM parameters"
+fi
+
+if grep -n -- '--api-key' "$root/infra/gpu/files/boot.sh" | grep -v -- '--api-key-file'; then
+  fail "the API key must be passed with --api-key-file"
+fi
+grep -q -- '--api-key-file' "$root/infra/gpu/files/boot.sh" || fail "boot script must use --api-key-file"
+grep -q -- '--host' "$root/infra/gpu/files/boot.sh" || fail "API must bind to an address"
+grep -q -- '--port 1337' "$root/infra/gpu/files/boot.sh" || fail "API must listen on 1337"
+grep -q '/openvpn/gpu/jan-api-key' "$root/infra/gpu/files/boot.sh" || fail "boot script must read the API key parameter"
+if grep -R -n -E 'BEGIN (OPENSSH |RSA |EC )?PRIVATE KEY' "$root/infra/gpu" "$root/.github/workflows/gpu-up.yml" "$root/.github/workflows/gpu-down.yml"; then
+  fail "a private key was committed"
+fi
+
+set +e
+bash -x "$root/scripts/gpu-api-key.sh" >"$tmp/xtrace.out" 2>&1
+xtrace_code=$?
+set -e
+[ "$xtrace_code" -ne 0 ] || fail "set -x should be refused"
+grep -q "set -x" "$tmp/xtrace.out" || fail "set -x refusal text"
+if grep -q 'openssl rand' "$tmp/xtrace.out"; then
+  fail "set -x ran far enough to generate a key"
+fi
+
+: >"$FAKE_KEY_OUT"
+FAKE_MODE=no-key bash "$root/scripts/gpu-api-key.sh" >"$tmp/create.out" 2>"$tmp/create.err"
+python3 - "$FAKE_KEY_OUT" "$tmp/create.out" "$tmp/create.err" <<'PY'
+import pathlib
+import sys
+
+value = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+out = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8") + pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
+if not value or "\n" in value:
+    sys.stderr.write("test-gpu: generated key was empty or contained a newline\n")
+    sys.exit(1)
+mask = "::add-mask::" + value
+if mask not in out:
+    sys.stderr.write("test-gpu: mask directive missing\n")
+    sys.exit(1)
+if value in out.replace(mask, "", 1):
+    sys.stderr.write("test-gpu: api key appeared outside the mask directive\n")
+    sys.exit(1)
+PY
+grep -q "Created /openvpn/gpu/jan-api-key" "$tmp/create.out" || fail "create message"
+grep -q "was not printed" "$tmp/create.out" || fail "create message should say the value was not printed"
+
+FAKE_MODE=ready bash "$root/scripts/gpu-api-key.sh" >"$tmp/again.out" 2>"$tmp/again.err"
+python3 - "$FAKE_KEY_OUT" "$tmp/again.out" "$tmp/again.err" <<'PY'
+import pathlib
+import sys
+
+value = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+out = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8") + pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
+if value in out:
+    sys.stderr.write("test-gpu: existing api key was printed\n")
+    sys.exit(1)
+PY
+grep -q "already exists" "$tmp/again.out" || fail "second run should leave the key"
+
+if FAKE_MODE=no-vpn bash "$root/scripts/gpu-preflight.sh" >"$tmp/novpn.out" 2>"$tmp/novpn.err"; then
+  fail "missing VPN server should fail"
+fi
+grep -q "not running" "$tmp/novpn.err" || fail "VPN message"
+grep -q "Infra up" "$tmp/novpn.err" || fail "VPN message should name Infra up"
+grep -q "GPU Infra up" "$tmp/novpn.err" || fail "VPN message should name GPU Infra up"
+
+if FAKE_MODE=no-client bash "$root/scripts/gpu-preflight.sh" >"$tmp/noclient.out" 2>"$tmp/noclient.err"; then
+  fail "missing client should fail"
+fi
+grep -q "not active" "$tmp/noclient.err" || fail "client message"
+grep -q "10.8.0.14" "$tmp/noclient.err" || fail "client message should name the address"
+
+FAKE_MODE=ready bash "$root/scripts/gpu-preflight.sh" >"$tmp/ready.out" 2>"$tmp/ready.err"
+grep -q "VPN server is running" "$tmp/ready.out" || fail "ready should see the VPN"
+grep -q "Its key was not read" "$tmp/ready.out" || fail "ready should not claim to read the key"
+
+vars="$(env -u GPU_USE_SPOT -u GPU_RETAIN_MODEL_CACHE -u GPU_MODEL_URL -u GPU_MAX_RUNTIME_HOURS -u GPU_IDLE_SHUTDOWN_MINUTES -u GPU_SPOT_MAX_PRICE bash "$root/scripts/gpu-tf-vars.sh" 2>"$tmp/vars.err")"
+printf '%s\n' "$vars" | grep -qx 'TF_VAR_use_spot=true' || fail "default spot"
+printf '%s\n' "$vars" | grep -qx 'TF_VAR_retain_model_cache=false' || fail "default retain"
+grep -q "stack default" "$tmp/vars.err" || fail "default model message"
+
+vars="$(GPU_USE_SPOT=false GPU_RETAIN_MODEL_CACHE=true GPU_MAX_RUNTIME_HOURS=4 bash "$root/scripts/gpu-tf-vars.sh" 2>/dev/null)"
+printf '%s\n' "$vars" | grep -qx 'TF_VAR_use_spot=false' || fail "spot off"
+printf '%s\n' "$vars" | grep -qx 'TF_VAR_retain_model_cache=true' || fail "retain on"
+printf '%s\n' "$vars" | grep -qx 'TF_VAR_max_runtime_hours=4' || fail "runtime"
+
+if GPU_MODEL_URL='http://example.com/model.gguf' bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"$tmp/url.err"; then
+  fail "http model URL should fail"
+fi
+grep -q "https://" "$tmp/url.err" || fail "http model URL error"
+if GPU_MODEL_URL='https://user:pass@example.com/model.gguf' bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"$tmp/cred.err"; then
+  fail "model URL with credentials should fail"
+fi
+if GPU_MODEL_URL='https://example.com/model.gguf?token=secret' bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"$tmp/token.err"; then
+  fail "model URL with a token query should fail"
+fi
+if GPU_MAX_RUNTIME_HOURS='8h' bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"$tmp/hours.err"; then
+  fail "runtime must be a whole number"
+fi
+grep -q "whole number" "$tmp/hours.err" || fail "runtime error text"
+
+echo "test-gpu: ok"

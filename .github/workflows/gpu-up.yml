@@ -1,0 +1,117 @@
+# Create or update the GPU stack. Independent of Infra up: a different
+# state key, a different concurrency group, and this workflow does not
+# apply infra/vpn. It refuses to start when the VPN instance is not
+# running. The production environment is the approval gate. The API key
+# is created in SSM when missing and is not printed.
+
+name: GPU Infra up
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openvpn-gpu
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: Apply gpu stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_IN_AUTOMATION: "true"
+      AWS_REGION: us-west-2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check deploy role variable
+        env:
+          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ROLE_ARN" ]; then
+            echo "Set the repository variable AWS_DEPLOY_ROLE_ARN to the deploy_role_arn output from infra/bootstrap." >&2
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-west-2
+          role-session-name: openvpn-gpu-up
+
+      - name: Require the VPN server and the gpu-server client
+        run: |
+          set -euo pipefail
+          if [[ $- == *x* ]]; then
+            echo "Refusing to run under set -x." >&2
+            exit 1
+          fi
+          bash scripts/gpu-preflight.sh
+
+      - name: Ensure the Jan API key exists
+        run: |
+          set -euo pipefail
+          if [[ $- == *x* ]]; then
+            echo "Refusing to run under set -x." >&2
+            exit 1
+          fi
+          bash scripts/gpu-api-key.sh
+
+      - name: Set up OpenTofu
+        uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version_file: infra/.opentofu-version
+          tofu_wrapper: false
+
+      - name: Pass SSH public keys
+        env:
+          VPN_SSH_AUTHORIZED_KEYS: ${{ vars.VPN_SSH_AUTHORIZED_KEYS }}
+        run: |
+          set -euo pipefail
+          keys="$(bash scripts/ssh-authorized-keys.sh)"
+          count=0
+          if [ -n "$keys" ]; then
+            count="$(printf '%s\n' "$keys" | grep -c .)"
+          fi
+          echo "SSH public keys: $count"
+          {
+            echo "TF_VAR_ssh_authorized_keys<<SSHKEYS_EOF"
+            printf '%s\n' "$keys"
+            echo "SSHKEYS_EOF"
+          } >>"$GITHUB_ENV"
+
+      - name: Set GPU settings
+        env:
+          GPU_USE_SPOT: ${{ vars.GPU_USE_SPOT }}
+          GPU_RETAIN_MODEL_CACHE: ${{ vars.GPU_RETAIN_MODEL_CACHE }}
+          GPU_MODEL_URL: ${{ vars.GPU_MODEL_URL }}
+          GPU_MAX_RUNTIME_HOURS: ${{ vars.GPU_MAX_RUNTIME_HOURS }}
+          GPU_IDLE_SHUTDOWN_MINUTES: ${{ vars.GPU_IDLE_SHUTDOWN_MINUTES }}
+          GPU_SPOT_MAX_PRICE: ${{ vars.GPU_SPOT_MAX_PRICE }}
+        run: |
+          set -euo pipefail
+          bash scripts/gpu-tf-vars.sh >>"$GITHUB_ENV"
+
+      - name: Apply
+        working-directory: infra/gpu
+        run: |
+          set -euo pipefail
+          tofu init -input=false
+          tofu apply -input=false -auto-approve -lock-timeout=10m
+          echo "instance_id=$(tofu output -raw instance_id)"
+          echo "vpn_ip=$(tofu output -raw vpn_ip)"
+          echo "api_base=$(tofu output -raw api_base)"
+          echo "model_alias=$(tofu output -raw model_alias)"
+          echo "ssh_user=$(tofu output -raw ssh_user)"
+          echo "jan_api_key_parameter=$(tofu output -raw jan_api_key_parameter)"
+          echo "The API key value is not in this log. Read the parameter from an admin shell when you curl."
