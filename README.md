@@ -422,7 +422,7 @@ The parameter has to go too. It holds the allocation id. The next `tofu apply` i
 
 ## GPU model server
 
-A separate stack, `infra/gpu`, launches one `g6e.2xlarge` (1x L40S, 48 GB, 8 vCPU) in the same default VPC and the `us-west-2a` subnet. It joins the tunnel as its own client, `gpu-server` at `10.8.0.14`, and serves an OpenAI-compatible `/v1` on TCP 1337 bound to that address. Spot is the default: one-time, terminate on interruption, maximum price $1.00 per hour. On-demand is `GPU_USE_SPOT=false`. The spot quota in this account is 8 vCPU, so this is the only GPU box.
+A separate stack, `infra/gpu`, launches one `g6e.xlarge` (1x L40S 48 GB, 4 vCPU, 32 GB RAM) in the same default VPC and the `us-west-2a` subnet. It joins the tunnel as its own client, `gpu-server` at `10.8.0.14`, and serves an OpenAI-compatible `/v1` on TCP 1337 bound to that address. Spot is the default: one-time, terminate on interruption, maximum price $1.90 per hour. On-demand is `GPU_USE_SPOT=false`. The spot quota in this account is 8 vCPU, so this is the only GPU box.
 
 **GPU Infra up** and **GPU Infra down** are their own workflow_dispatch workflows. They do not apply or destroy `infra/vpn`, and they do not share its concurrency group. GPU Infra up exits immediately if the VPN instance is not running. It still does not install `access.yaml`. That file is on the VPN server, so Infra up has to run after this change or the new rules are not there.
 
@@ -473,7 +473,7 @@ us-west-2 list prices, checked against the public price list around 2026-12-03. 
 | Default safety net, spot | at most about 8 hours, about $5.50, then the instance terminates |
 | Left on all month, spot, both limits disabled | about $500. The existing $15 budget alerts. Do not raise it to hide a forgotten GPU |
 
-The spot bid stops at $1.00 per hour. Above that, the launch fails instead of paying toward the on-demand price. Set `GPU_USE_SPOT` to `false` when you want on-demand on purpose. Both the GPU and the VPN server are in `us-west-2a`, so tunnel traffic stays in one zone. The model download is inbound. A forgotten box is stopped by two guest checks, and `shutdown -h now` terminates the instance:
+The spot bid stops at $1.90 per hour. Above that, the launch fails instead of paying toward the on-demand price. Set `GPU_USE_SPOT` to `false` when you want on-demand on purpose. Both the GPU and the VPN server are in `us-west-2a`, so tunnel traffic stays in one zone. The model download is inbound. A forgotten box is stopped by two guest checks, and `shutdown -h now` terminates the instance:
 
 - `max_runtime_hours` (default 8, `GPU_MAX_RUNTIME_HOURS`) starts at boot, including the download. 0 disables it.
 - `idle_shutdown_minutes` (default 60, `GPU_IDLE_SHUTDOWN_MINUTES`) starts once `/health` answers. Traffic on the tunnel to TCP 1337 or TCP 22, or an established session on those ports, resets it. 0 disables it. The max runtime still applies.
@@ -509,7 +509,7 @@ Optional repository variables (Settings → Secrets and variables → Actions �
 | `GPU_MODEL_URL` | the Qwen2.5-32B Q5_K_M URL in `infra/gpu/variables.tf` |
 | `GPU_MAX_RUNTIME_HOURS` | `8` |
 | `GPU_IDLE_SHUTDOWN_MINUTES` | `60` |
-| `GPU_SPOT_MAX_PRICE` | `1.00` |
+| `GPU_SPOT_MAX_PRICE` | `1.90` |
 
 `VPN_SSH_AUTHORIZED_KEYS` is the existing variable. Set it before GPU Infra up if you want SSH.
 
@@ -591,5 +591,5 @@ The VPN instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/p
 - **GPU Infra up says gpu-server is not active.** Add the client at `10.8.0.14`, then run it again. The workflow does not print the client key.
 - **The instance is up and curl times out.** Infra up has not been run since `access.yaml` gained the `gpu-server` rules, or the client tunnel is down. `Connection refused` means the packet arrived and `gpu-api` is not listening yet.
 - **GPU Infra up failed on iam:PassRole or iam:CreateRole for openvpn-gpu.** Bootstrap has not been applied since that permission was added. `cd infra/bootstrap` and `tofu apply`, then run GPU Infra up again.
-- **Spot launch failed.** Capacity in `us-west-2a` was missing, or the price was above `spot_max_price` ($1.00 unless you changed it). Retry GPU Infra up, or set `GPU_USE_SPOT` to `false` to pay on-demand.
+- **Spot launch failed.** Capacity in `us-west-2a` was missing, or the price was above `spot_max_price` ($1.90 unless you changed it). Retry GPU Infra up, or set `GPU_USE_SPOT` to `false` to pay on-demand.
 - **The box shut itself down.** The idle timer or the 8 hour limit ran. SSM does not count as activity. SSH to port 22 and calls to port 1337 do. GPU Infra up launches another one.

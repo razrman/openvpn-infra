@@ -18,18 +18,18 @@ variable "default_vpc_id" {
 
 variable "instance_az" {
   type        = string
-  description = "Availability zone for the instance and, when retained, the model volume. g6e.2xlarge spot in us-west-2a is the capacity this stack is sized for. A retained volume cannot move to another zone without a snapshot."
+  description = "Availability zone for the instance and, when retained, the model volume. g6e.xlarge spot in us-west-2a is the capacity this stack is sized for. A retained volume cannot move to another zone without a snapshot."
   default     = "us-west-2a"
 }
 
 variable "instance_type" {
   type        = string
-  description = "GPU instance type. The account spot quota used here is 8 vCPU, which is exactly one g6e.2xlarge (1x L40S, 48 GB). Do not launch a second one."
-  default     = "g6e.2xlarge"
+  description = "GPU instance type. g6e.xlarge (1x L40S 48 GB, 4 vCPU, 32 GB RAM). The account spot quota is 8 vCPU. Do not launch a second one."
+  default     = "g6e.xlarge"
 
   validation {
-    condition     = var.instance_type == "g6e.2xlarge"
-    error_message = "instance_type must be g6e.2xlarge. The spot quota is 8 vCPU, which is this size and no larger."
+    condition     = var.instance_type == "g6e.xlarge"
+    error_message = "instance_type must be g6e.xlarge."
   }
 }
 
@@ -41,8 +41,8 @@ variable "use_spot" {
 
 variable "spot_max_price" {
   type        = string
-  description = "Maximum spot price per hour. The us-west-2 price is about 0.65. The default stops a spike from bidding up toward the on-demand price. Empty is not accepted. Set use_spot to false to pay on-demand."
-  default     = "1.00"
+  description = "Maximum spot price per hour. g6e.xlarge spot in us-west-2a was about 1.86 on 2026-12-04, close to its on-demand price. The default caps the bid just above that. Empty is not accepted. Set use_spot to false to pay on-demand."
+  default     = "1.90"
 
   validation {
     condition     = can(regex("^[0-9]+(\\.[0-9]{1,4})?$", var.spot_max_price)) && tonumber(var.spot_max_price) > 0 && tonumber(var.spot_max_price) <= 2.5
