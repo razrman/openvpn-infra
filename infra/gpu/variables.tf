@@ -68,8 +68,8 @@ variable "vpn_ip" {
 
 variable "model_url" {
   type        = string
-  description = "HTTPS URL of one GGUF file. The default is Qwen2.5-32B-Instruct Q5_K_M from bartowski, about 22 GB, which fits a 48 GB L40S with context to spare. GPU Infra up reads GPU_MODEL_URL when that repository variable is set."
-  default     = "https://huggingface.co/bartowski/Qwen2.5-32B-Instruct-GGUF/resolve/main/Qwen2.5-32B-Instruct-Q5_K_M.gguf"
+  description = "HTTPS URL of one GGUF file. The default is the official Qwen Qwen2.5-Coder-32B-Instruct Q5_K_M, qwen2.5-coder-32b-instruct-q5_k_m.gguf, 23262156992 bytes. GPU Infra up reads GPU_MODEL_URL when that repository variable is set."
+  default     = "https://huggingface.co/Qwen/Qwen2.5-Coder-32B-Instruct-GGUF/resolve/main/qwen2.5-coder-32b-instruct-q5_k_m.gguf"
 
   validation {
     condition     = can(regex("^https://[A-Za-z0-9._~:/?#\\[\\]!$&'()*+,;=%-]+$", var.model_url)) && !strcontains(var.model_url, "@") && !strcontains(var.model_url, " ") && !strcontains(lower(var.model_url), "token=") && !strcontains(lower(var.model_url), "sig=")
@@ -80,7 +80,7 @@ variable "model_url" {
 variable "model_alias" {
   type        = string
   description = "Model id returned by /v1/models and accepted by /v1/chat/completions."
-  default     = "qwen2.5-32b-instruct"
+  default     = "qwen2.5-coder-32b-instruct"
 
   validation {
     condition     = can(regex("^[A-Za-z0-9._-]{1,64}$", var.model_alias))
@@ -88,14 +88,25 @@ variable "model_alias" {
   }
 }
 
-variable "n_ctx" {
+variable "n_parallel" {
   type        = number
-  description = "llama-server context length. 16384 is about 4 GB of KV cache for the default model, on top of about 22 GB of weights, on a 48 GB GPU."
-  default     = 16384
+  description = "llama-server slot count (--parallel). The default is 8, with continuous batching, so concurrent requests share one decode batch. b12977 splits n_ctx across these slots when the KV cache is not unified. GPU Infra up reads GPU_N_PARALLEL when that repository variable is set."
+  default     = 8
 
   validation {
-    condition     = var.n_ctx >= 512 && var.n_ctx <= 32768 && floor(var.n_ctx) == var.n_ctx
-    error_message = "n_ctx must be a whole number from 512 through 32768."
+    condition     = var.n_parallel >= 1 && var.n_parallel <= 16 && floor(var.n_parallel) == var.n_parallel
+    error_message = "n_parallel must be a whole number from 1 through 16."
+  }
+}
+
+variable "n_ctx" {
+  type        = number
+  description = "Total llama-server KV pool (--ctx-size), shared across n_parallel slots. b12977 gives each slot n_ctx / n_parallel when the cache is not unified, then pads that share to a multiple of 256. The default 131072 is 8 slots of 16384. Qwen2.5-Coder-32B KV is 64 layers, 8 heads, head dim 128: f16 is 256 KiB per token and q8_0 is 136 KiB. 131072 tokens of q8_0 is 17 GiB, about 39.5 GiB with the 21.7 GiB Q5_K_M file and the CUDA workspace, inside the L40S 46 GB. GPU Infra up reads GPU_N_CTX when that repository variable is set."
+  default     = 131072
+
+  validation {
+    condition     = var.n_ctx >= 8192 && var.n_ctx <= 131072 && floor(var.n_ctx) == var.n_ctx && floor(var.n_ctx / 256) * 256 == var.n_ctx
+    error_message = "n_ctx must be a multiple of 256 from 8192 through 131072."
   }
 }
 
@@ -112,7 +123,7 @@ variable "llama_cpp_build" {
 
 variable "root_volume_gb" {
   type        = number
-  description = "Root gp3 size. It is deleted with the instance. It must be at least the AMI snapshot, and 40 GB larger than that when the model is stored on the root disk. The default leaves room for a Deep Learning AMI snapshot plus the default 22 GB model."
+  description = "Root gp3 size. It is deleted with the instance. It must be at least the AMI snapshot, and 40 GB larger than that when the model is stored on the root disk. The default leaves room for a Deep Learning AMI snapshot plus the default 23 GB model."
   default     = 200
 
   validation {

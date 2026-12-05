@@ -58,6 +58,16 @@ if [ -n "${GPU_IDLE_SHUTDOWN_MINUTES:-}" ]; then
   printf 'TF_VAR_idle_shutdown_minutes=%s\n' "$GPU_IDLE_SHUTDOWN_MINUTES"
 fi
 
+if [ -n "${GPU_N_PARALLEL:-}" ]; then
+  require_whole GPU_N_PARALLEL "$GPU_N_PARALLEL"
+  printf 'TF_VAR_n_parallel=%s\n' "$GPU_N_PARALLEL"
+fi
+
+if [ -n "${GPU_N_CTX:-}" ]; then
+  require_whole GPU_N_CTX "$GPU_N_CTX"
+  printf 'TF_VAR_n_ctx=%s\n' "$GPU_N_CTX"
+fi
+
 if [ -n "${GPU_SPOT_MAX_PRICE:-}" ]; then
   case "$GPU_SPOT_MAX_PRICE" in
     *[!0-9.]*)
@@ -73,4 +83,14 @@ if [ -n "${GPU_MODEL_URL:-}" ]; then
   echo "GPU model URL overridden." >&2
 else
   echo "GPU model URL is the stack default." >&2
+fi
+if [ -n "${GPU_N_PARALLEL:-}" ]; then
+  echo "GPU parallel slots overridden." >&2
+else
+  echo "GPU parallel slots are the stack default." >&2
+fi
+if [ -n "${GPU_N_CTX:-}" ]; then
+  echo "GPU context pool overridden." >&2
+else
+  echo "GPU context pool is the stack default." >&2
 fi
