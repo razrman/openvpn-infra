@@ -97,6 +97,8 @@ jobs:
           GPU_MAX_RUNTIME_HOURS: ${{ vars.GPU_MAX_RUNTIME_HOURS }}
           GPU_IDLE_SHUTDOWN_MINUTES: ${{ vars.GPU_IDLE_SHUTDOWN_MINUTES }}
           GPU_SPOT_MAX_PRICE: ${{ vars.GPU_SPOT_MAX_PRICE }}
+          GPU_N_PARALLEL: ${{ vars.GPU_N_PARALLEL }}
+          GPU_N_CTX: ${{ vars.GPU_N_CTX }}
         run: |
           set -euo pipefail
           bash scripts/gpu-tf-vars.sh >>"$GITHUB_ENV"

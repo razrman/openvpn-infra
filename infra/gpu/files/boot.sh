@@ -37,6 +37,29 @@ case "$N_CTX" in
     exit 1
     ;;
 esac
+case "$N_PARALLEL" in
+  ''|*[!0-9]*)
+    echo "gpu: parallel slots is not a whole number" >&2
+    exit 1
+    ;;
+esac
+if [ "$N_PARALLEL" -lt 1 ] || [ "$N_PARALLEL" -gt 16 ]; then
+  echo "gpu: parallel slots must be from 1 through 16" >&2
+  exit 1
+fi
+if [ "$N_CTX" -lt 8192 ] || [ "$N_CTX" -gt 131072 ] || [ $((N_CTX % 256)) -ne 0 ]; then
+  echo "gpu: context size must be a multiple of 256 from 8192 through 131072" >&2
+  exit 1
+fi
+if [ $((N_CTX % N_PARALLEL)) -ne 0 ]; then
+  echo "gpu: context size must divide evenly across the parallel slots" >&2
+  exit 1
+fi
+n_ctx_slot=$((N_CTX / N_PARALLEL))
+if [ $((n_ctx_slot % 256)) -ne 0 ] || [ "$n_ctx_slot" -lt 8192 ] || [ "$n_ctx_slot" -gt 32768 ]; then
+  echo "gpu: per-slot context must be a multiple of 256 from 8192 through 32768" >&2
+  exit 1
+fi
 if ! [[ "$LLAMA_CPP_BUILD" =~ ^b[0-9]+$ ]]; then
   echo "gpu: llama.cpp build must look like b12977" >&2
   exit 1
@@ -400,6 +423,12 @@ else
   chmod 0600 "$dest" "$url_file"
 fi
 
+# b12977 splits --ctx-size across --parallel when the cache is not
+# unified, then pads each slot up to a multiple of 256. The defaults
+# are 131072 / 8 = 16384, already aligned, so the pool stays 131072.
+# Qwen2.5-Coder-32B KV is 64 layers, 8 heads, head dim 128. q8_0 is
+# 136 KiB per token, 17 GiB for that pool, about 39.5 GiB with the
+# 21.7 GiB Q5_K_M file. A quantized V cache requires flash attention.
 cat > /etc/systemd/system/gpu-api.service <<EOF
 [Unit]
 Description=OpenAI-compatible API on the VPN address
@@ -410,7 +439,7 @@ Wants=openvpn-client@gpu.service
 Type=simple
 Environment=LD_LIBRARY_PATH=/opt/llama.cpp
 ExecStartPre=/usr/local/sbin/gpu-wait-vpn
-ExecStart=/opt/llama.cpp/llama-server --model /var/lib/gpu-models/model.gguf --alias ${MODEL_ALIAS} --host ${VPN_IP} --port 1337 --api-key-file /etc/gpu/jan-api-key --ctx-size ${N_CTX} --n-gpu-layers all --flash-attn on --parallel 1 --no-webui
+ExecStart=/opt/llama.cpp/llama-server --model /var/lib/gpu-models/model.gguf --alias ${MODEL_ALIAS} --host ${VPN_IP} --port 1337 --api-key-file /etc/gpu/jan-api-key --ctx-size ${N_CTX} --parallel ${N_PARALLEL} --cont-batching --no-kv-unified --n-gpu-layers all --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --no-webui
 Restart=on-failure
 RestartSec=15
 

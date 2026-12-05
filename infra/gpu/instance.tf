@@ -84,6 +84,16 @@ resource "aws_instance" "gpu" {
       error_message = "The GPU instance must be spot. This stack has no other launch type."
     }
 
+    precondition {
+      condition = (
+        local.n_ctx_slot * var.n_parallel == var.n_ctx &&
+        local.n_ctx_slot == floor(local.n_ctx_slot / 256) * 256 &&
+        local.n_ctx_slot >= 8192 &&
+        local.n_ctx_slot <= 32768
+      )
+      error_message = "Each slot receives n_ctx / n_parallel tokens. That share must be a multiple of 256 from 8192 through 32768, and n_ctx must divide with no remainder. b12977 pads a non-unified slot up to a multiple of 256. 32768 is the trained context of Qwen2.5-Coder-32B without YaRN."
+    }
+
     postcondition {
       condition     = self.instance_lifecycle == "spot"
       error_message = "The GPU instance was not spot. This stack refuses any other launch type."

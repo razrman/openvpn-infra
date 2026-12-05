@@ -129,6 +129,21 @@ grep -q 'libcudart.so.12' "$root/infra/gpu/files/boot.sh" || fail "boot must req
 grep -q 'libcublas.so.12' "$root/infra/gpu/files/boot.sh" || fail "boot must require libcublas.so.12"
 grep -q 'libcublasLt.so.12' "$root/infra/gpu/files/boot.sh" || fail "boot must require libcublasLt.so.12"
 grep -q -- '--list-devices' "$root/infra/gpu/files/boot.sh" || fail "boot must check that llama-server sees a CUDA device"
+grep -q -- '--parallel ${N_PARALLEL}' "$root/infra/gpu/files/boot.sh" || fail "boot must pass the parallel slot count"
+grep -q -- '--cont-batching' "$root/infra/gpu/files/boot.sh" || fail "boot must enable continuous batching"
+grep -q -- '--no-kv-unified' "$root/infra/gpu/files/boot.sh" || fail "boot must keep the KV cache split across slots"
+grep -q -- '--cache-type-k q8_0' "$root/infra/gpu/files/boot.sh" || fail "boot must quantize the K cache to q8_0"
+grep -q -- '--cache-type-v q8_0' "$root/infra/gpu/files/boot.sh" || fail "boot must quantize the V cache to q8_0"
+grep -q -- '--flash-attn on' "$root/infra/gpu/files/boot.sh" || fail "boot must turn flash attention on"
+if grep -q -- '--parallel 1' "$root/infra/gpu/files/boot.sh"; then
+  fail "boot must not pin llama-server to one slot"
+fi
+grep -q 'qwen2.5-coder-32b-instruct-q5_k_m.gguf' "$root/infra/gpu/variables.tf" || fail "default model must be the coder Q5_K_M file"
+grep -q 'default     = "qwen2.5-coder-32b-instruct"' "$root/infra/gpu/variables.tf" || fail "default model id must be qwen2.5-coder-32b-instruct"
+grep -q 'qwen2.5-coder-32b-instruct' "$root/README.md" || fail "README must name the coder model id"
+if grep -q 'qwen2.5-32b-instruct' "$root/infra/gpu/variables.tf" "$root/README.md"; then
+  fail "the instruct 32B model id is still the default"
+fi
 if grep -q 'CUDA 12.8 libraries were not on the image' "$root/infra/gpu/files/boot.sh"; then
   fail "boot must not treat a toolkit directory as the CUDA runtime"
 fi
@@ -205,22 +220,29 @@ FAKE_MODE=ready bash "$root/scripts/gpu-preflight.sh" >"$tmp/ready.out" 2>"$tmp/
 grep -q "VPN server is running" "$tmp/ready.out" || fail "ready should see the VPN"
 grep -q "Its key was not read" "$tmp/ready.out" || fail "ready should not claim to read the key"
 
-vars="$(env -u GPU_USE_SPOT -u GPU_RETAIN_MODEL_CACHE -u GPU_MODEL_URL -u GPU_MAX_RUNTIME_HOURS -u GPU_IDLE_SHUTDOWN_MINUTES -u GPU_SPOT_MAX_PRICE bash "$root/scripts/gpu-tf-vars.sh" 2>"$tmp/vars.err")"
+vars="$(env -u GPU_USE_SPOT -u GPU_RETAIN_MODEL_CACHE -u GPU_MODEL_URL -u GPU_MAX_RUNTIME_HOURS -u GPU_IDLE_SHUTDOWN_MINUTES -u GPU_SPOT_MAX_PRICE -u GPU_N_PARALLEL -u GPU_N_CTX bash "$root/scripts/gpu-tf-vars.sh" 2>"$tmp/vars.err")"
 printf '%s\n' "$vars" | grep -qx 'TF_VAR_retain_model_cache=false' || fail "default retain"
 if printf '%s\n' "$vars" | grep -q 'TF_VAR_use_spot'; then
   fail "use_spot must not be passed"
 fi
+if printf '%s\n' "$vars" | grep -q 'TF_VAR_n_parallel\|TF_VAR_n_ctx'; then
+  fail "parallel and context stay at the stack default when unset"
+fi
 grep -q "spot-only" "$tmp/vars.err" || fail "spot-only message"
 grep -q "stack default" "$tmp/vars.err" || fail "default model message"
+grep -q "parallel slots are the stack default" "$tmp/vars.err" || fail "default parallel message"
+grep -q "context pool is the stack default" "$tmp/vars.err" || fail "default context message"
 
 if GPU_USE_SPOT=false bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"$tmp/usespot.err"; then
   fail "GPU_USE_SPOT should be rejected"
 fi
 grep -q "spot-only" "$tmp/usespot.err" || fail "GPU_USE_SPOT error text"
 
-vars="$(GPU_RETAIN_MODEL_CACHE=true GPU_MAX_RUNTIME_HOURS=4 bash "$root/scripts/gpu-tf-vars.sh" 2>/dev/null)"
+vars="$(GPU_RETAIN_MODEL_CACHE=true GPU_MAX_RUNTIME_HOURS=4 GPU_N_PARALLEL=4 GPU_N_CTX=65536 bash "$root/scripts/gpu-tf-vars.sh" 2>/dev/null)"
 printf '%s\n' "$vars" | grep -qx 'TF_VAR_retain_model_cache=true' || fail "retain on"
 printf '%s\n' "$vars" | grep -qx 'TF_VAR_max_runtime_hours=4' || fail "runtime"
+printf '%s\n' "$vars" | grep -qx 'TF_VAR_n_parallel=4' || fail "parallel"
+printf '%s\n' "$vars" | grep -qx 'TF_VAR_n_ctx=65536' || fail "context"
 
 if GPU_MODEL_URL='http://example.com/model.gguf' bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"$tmp/url.err"; then
   fail "http model URL should fail"
@@ -236,6 +258,14 @@ if GPU_MAX_RUNTIME_HOURS='8h' bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"
   fail "runtime must be a whole number"
 fi
 grep -q "whole number" "$tmp/hours.err" || fail "runtime error text"
+if GPU_N_PARALLEL='8x' bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"$tmp/parallel.err"; then
+  fail "parallel slots must be a whole number"
+fi
+grep -q "whole number" "$tmp/parallel.err" || fail "parallel error text"
+if GPU_N_CTX='16k' bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"$tmp/ctx.err"; then
+  fail "context pool must be a whole number"
+fi
+grep -q "whole number" "$tmp/ctx.err" || fail "context error text"
 
 if grep -n -E 'use_spot|GPU_USE_SPOT|on-demand|start-session' \
   "$root/infra/gpu/instance.tf" \

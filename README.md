@@ -438,11 +438,19 @@ This stack runs `llama-server` from llama.cpp build `b12977`, the CUDA 12.8 Ubun
 
 - `--host 10.8.0.14 --port 1337`
 - `--api-key-file` so the bearer token is not a process argument
-- `--n-gpu-layers all` and `--flash-attn on` so the L40S actually does the work
+- `--n-gpu-layers all` and `--flash-attn on` so the L40S does the work. A quantized V cache in b12977 requires flash attention, and the unit turns it on.
 - `--no-webui` so port 1337 is the API only
-- `--parallel 1` and `--ctx-size 16384`
+- `--parallel 8` and `--cont-batching`, so eight requests share one decode batch. In b12977 continuous batching is already the default. The unit passes the flag.
+- `--no-kv-unified` and `--ctx-size 131072`. With the cache split, b12977 sets each slot to `n_ctx / n_parallel` and pads that share up to a multiple of 256. 131072 / 8 = 16384, which is already a multiple of 256, so the pool stays 131072. An explicit `--parallel` leaves the cache split. `--no-kv-unified` keeps that split.
+- `--cache-type-k q8_0` and `--cache-type-v q8_0`
 
-The default model is Qwen2.5-32B-Instruct at Q5_K_M, one file of about 22 GB from `bartowski/Qwen2.5-32B-Instruct-GGUF`. A 32B Q5 leaves room on 48 GB for that context. `GPU_MODEL_URL` replaces the URL. The id clients send is `qwen2.5-32b-instruct` unless `model_alias` is changed.
+The default model is Qwen2.5-Coder-32B-Instruct at Q5_K_M, one file from the official `Qwen/Qwen2.5-Coder-32B-Instruct-GGUF` repository: `qwen2.5-coder-32b-instruct-q5_k_m.gguf`, 23,262,156,992 bytes. `GPU_MODEL_URL` still replaces the URL. The id clients send is `qwen2.5-coder-32b-instruct` unless `model_alias` is changed.
+
+The GGUF header is architecture `qwen2`, 64 layers, hidden size 5120, 40 query heads, and 8 KV heads. The K and V weight tensors are 1024 wide, 8 × 128, the same KV shape as Qwen2.5-32B. An f16 cache is 256 KiB per token. q8_0 stores 32 values in 34 bytes, 136 KiB per token. Head size 128 divides the q8_0 block of 32, which b12977 checks before it accepts the type.
+
+The previous one-slot pool was 16384 tokens of f16, 4.0 GiB. The running process on the L40S was about 26.5 GB, which lines up with the 21.7 GiB file, that 4.0 GiB cache, and a CUDA workspace under 1 GiB. Eight slots of 16384 is 131072 tokens. f16 for that pool is 32 GiB, about 54 GiB with the weights, past the 46 GB the L40S can use. q8_0 for the same pool is 17.0 GiB. With the weights and the same workspace the total is about 39.5 GiB. `GPU_N_CTX=65536` is the smaller pool, 8192 per slot, when a boot needs more spare memory.
+
+The GGUF records `qwen2.context_length` 131072. The model card's trained window without YaRN is 32768, and this stack does not set YaRN. The variables refuse a per-slot context above 32768. The long prompt from the benchmark, about 2600 tokens plus about 250 generated, fits in the default 16384.
 
 The image is the current AWS Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04), x86_64, looked up with a data source. It already has the NVIDIA driver (`libcuda.so.1`) and it supports G6e. The CUDA runtime the binary loads is the one shipped next to it, not whichever toolkit directory the AMI happens to symlink as `/usr/local/cuda`. Ubuntu 24.04 is the glibc that binary needs. There is no Packer image. Baking the model into an AMI would keep a large snapshot on the bill while the GPU is off, and the model URL is a variable. The optional model volume is how a second boot skips the download. The account name on the image is `ubuntu`.
 
@@ -513,7 +521,9 @@ Optional repository variables (Settings → Secrets and variables → Actions �
 | Name | Default when unset |
 | --- | --- |
 | `GPU_RETAIN_MODEL_CACHE` | `false` |
-| `GPU_MODEL_URL` | the Qwen2.5-32B Q5_K_M URL in `infra/gpu/variables.tf` |
+| `GPU_MODEL_URL` | the Qwen2.5-Coder-32B Q5_K_M URL in `infra/gpu/variables.tf` |
+| `GPU_N_PARALLEL` | `8` |
+| `GPU_N_CTX` | `131072` |
 | `GPU_MAX_RUNTIME_HOURS` | `8` |
 | `GPU_IDLE_SHUTDOWN_MINUTES` | `60` |
 | `GPU_SPOT_MAX_PRICE` | `1.90` |
@@ -554,7 +564,7 @@ curl -sS --max-time 30 http://10.8.0.14:1337/v1/models \
 curl -sS --max-time 120 http://10.8.0.14:1337/v1/chat/completions \
   -H "Authorization: Bearer $(cat jan-api-key)" \
   -H "Content-Type: application/json" \
-  -d '{"model":"qwen2.5-32b-instruct","messages":[{"role":"user","content":"Say hello in one sentence."}]}'
+  -d '{"model":"qwen2.5-coder-32b-instruct","messages":[{"role":"user","content":"Say hello in one sentence."}]}'
 ```
 
 A JSON model list means the API answered. `Connection refused` means the tunnel reached the box and nothing is listening yet (cloud-init is still downloading or loading). A timeout means the VPN firewall, the tunnel, or the idle shutdown.
@@ -565,7 +575,7 @@ Actions → **GPU Infra down** → type `destroy`.
 
 This does not stop the VPN server. It does not delete `/openvpn/gpu/jan-api-key` or the `gpu-server` certificate, so the next up keeps the same bearer token and the same client. With `GPU_RETAIN_MODEL_CACHE` unset or `false`, the model volume is deleted too. Set that variable to `true` before both up and down when the volume should survive. A spot interruption also deletes the root disk and leaves a retained volume billing until a down that does not keep it.
 
-Changing the model URL or the SSH keys changes user-data and replaces the instance on the next GPU Infra up. A newer Deep Learning AMI does not replace a box that is already running.
+Changing the model URL, the slot count, the context pool, or the SSH keys changes user-data and replaces the instance on the next GPU Infra up. A newer Deep Learning AMI does not replace a box that is already running.
 
 ## Pull requests
 
