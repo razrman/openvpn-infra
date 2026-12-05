@@ -12,6 +12,12 @@ locals {
 
   model_volume_id = try(aws_ebs_volume.model_cache[0].id, "")
 
+  # b12977: n_ctx_seq = n_ctx / n_parallel, then padded up to a multiple
+  # of 256, when the KV cache is not unified. The slot share has to
+  # already be that multiple, and it has to hold the long prompt.
+  # 32768 is the trained window of Qwen2.5-Coder-32B without YaRN.
+  n_ctx_slot = floor(var.n_ctx / var.n_parallel)
+
   user_data_script = templatefile("${path.module}/templates/user-data.sh.tftpl", {
     boot_script           = file("${path.module}/files/boot.sh")
     watchdog_script       = file("${path.module}/files/gpu-watchdog.sh")
@@ -25,6 +31,7 @@ locals {
     model_url             = var.model_url
     model_alias           = var.model_alias
     n_ctx                 = var.n_ctx
+    n_parallel            = var.n_parallel
     llama_cpp_build       = var.llama_cpp_build
     idle_shutdown_minutes = var.idle_shutdown_minutes
     max_runtime_hours     = var.max_runtime_hours
