@@ -91,4 +91,30 @@ data "aws_iam_policy_document" "gpu" {
       values   = [var.aws_region]
     }
   }
+
+  # Spot will not accept instance_initiated_shutdown_behavior, so a
+  # guest shutdown would only stop the instance and leave the root disk.
+  # The watchdog calls TerminateInstances on this instance. Name and
+  # Stack are the tags this stack sets. The VPN instance is Name=openvpn
+  # and Stack=vpn, so this statement does not cover it.
+  statement {
+    sid     = "TerminateThisGpu"
+    effect  = "Allow"
+    actions = ["ec2:TerminateInstances"]
+    resources = [
+      "arn:aws:ec2:${var.aws_region}:${var.account_id}:instance/*",
+    ]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Name"
+      values   = ["openvpn-gpu"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Stack"
+      values   = ["gpu"]
+    }
+  }
 }

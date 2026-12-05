@@ -67,6 +67,13 @@ case "$RETAIN_MODEL_CACHE" in
     exit 1
     ;;
 esac
+case "$USE_SPOT" in
+  true|false) ;;
+  *)
+    echo "gpu: USE_SPOT must be true or false" >&2
+    exit 1
+    ;;
+esac
 case "$MODEL_VOLUME_ID" in
   ""|vol-*) ;;
   *)
@@ -281,21 +288,19 @@ else
 fi
 
 echo "gpu: installing llama.cpp ${LLAMA_CPP_BUILD}"
-cuda_lib=""
-for candidate in /usr/local/cuda-12.8/lib64 /usr/local/cuda/lib64; do
-  if [ -d "$candidate" ]; then
-    cuda_lib="$candidate"
-    break
-  fi
-done
-if [ -z "$cuda_lib" ]; then
-  echo "gpu: CUDA 12.8 libraries were not on the image" >&2
-  exit 1
-fi
+# libggml-cuda.so is built with RUNPATH $ORIGIN. It needs
+# libcudart.so.12, libcublas.so.12, and libcublasLt.so.12 in the same
+# directory. Those three files are not in the binary archive. The
+# release ships them in the cudart-llama archive for exactly this.
+# Pointing LD_LIBRARY_PATH at a toolkit directory is not a substitute:
+# the script used to accept the first directory that existed, and
+# llama-server still starts, answers /health, and runs the model on
+# CPU when the CUDA backend cannot load.
+release="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_BUILD}"
 archive="$(mktemp)"
 curl -fL --retry 8 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
   -o "$archive" \
-  "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_BUILD}/llama-${LLAMA_CPP_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz"
+  "${release}/llama-${LLAMA_CPP_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz"
 unpack="$(mktemp -d)"
 tar -xzf "$archive" -C "$unpack"
 rm -f "$archive"
@@ -309,9 +314,39 @@ mkdir -p /opt/llama.cpp
 cp -a "$(dirname "$bin")/." /opt/llama.cpp/
 rm -rf "$unpack"
 chmod 0755 /opt/llama.cpp/llama-server
-export LD_LIBRARY_PATH="${cuda_lib}:/opt/llama.cpp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+cudart="$(mktemp)"
+curl -fL --retry 8 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
+  -o "$cudart" \
+  "${release}/cudart-llama-${LLAMA_CPP_BUILD}-bin-ubuntu-cuda-12.8-x64.tar.gz"
+rt="$(mktemp -d)"
+tar -xzf "$cudart" -C "$rt"
+rm -f "$cudart"
+for lib in libcudart.so.12 libcublas.so.12 libcublasLt.so.12; do
+  src="$(find "$rt" -type f -name "$lib" -print -quit)"
+  if [ -z "$src" ]; then
+    echo "gpu: CUDA runtime archive has no ${lib}" >&2
+    exit 1
+  fi
+  cp -a "$src" "/opt/llama.cpp/${lib}"
+  chmod 0644 "/opt/llama.cpp/${lib}"
+done
+rm -rf "$rt"
+
+export LD_LIBRARY_PATH="/opt/llama.cpp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if ! /opt/llama.cpp/llama-server --version; then
   echo "gpu: llama-server --version failed" >&2
+  exit 1
+fi
+if ! ldd /opt/llama.cpp/libggml-cuda.so | grep -F 'libcudart.so.12 => /opt/llama.cpp/libcudart.so.12' >/dev/null; then
+  echo "gpu: libggml-cuda.so did not resolve the bundled CUDA runtime" >&2
+  ldd /opt/llama.cpp/libggml-cuda.so >&2 || true
+  exit 1
+fi
+devices="$(/opt/llama.cpp/llama-server --list-devices 2>&1 || true)"
+printf '%s\n' "$devices"
+if ! printf '%s\n' "$devices" | grep -Eq 'CUDA[0-9]'; then
+  echo "gpu: llama-server does not see a CUDA device. Refusing to serve on the CPU." >&2
   exit 1
 fi
 
@@ -380,7 +415,7 @@ Wants=openvpn-client@gpu.service
 
 [Service]
 Type=simple
-Environment=LD_LIBRARY_PATH=${cuda_lib}:/opt/llama.cpp
+Environment=LD_LIBRARY_PATH=/opt/llama.cpp
 ExecStartPre=/usr/local/sbin/gpu-wait-vpn
 ExecStart=/opt/llama.cpp/llama-server --model /var/lib/gpu-models/model.gguf --alias ${MODEL_ALIAS} --host ${VPN_IP} --port 1337 --api-key-file /etc/gpu/jan-api-key --ctx-size ${N_CTX} --n-gpu-layers all --flash-attn on --parallel 1 --no-webui
 Restart=on-failure

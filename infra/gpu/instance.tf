@@ -12,8 +12,15 @@ resource "aws_instance" "gpu" {
   associate_public_ip_address = true
   source_dest_check           = true
 
-  # Guest shutdown terminates the instance and, with it, the root volume.
-  instance_initiated_shutdown_behavior = "terminate"
+  # On-demand, guest shutdown terminates the instance and the root
+  # volume. Do not set this for spot. Provider 6.72.0 puts the value on
+  # RunInstances and then calls ModifyInstanceAttribute. AWS accepts the
+  # launch and rejects the modify ("Modifying instanceInitiatedShutdownBehavior
+  # is not supported for spot instances"), so apply fails after the
+  # instance is already running. The watchdog terminates a spot instance
+  # through the API instead. Omitting the argument leaves the provider's
+  # post-create modify untriggered.
+  instance_initiated_shutdown_behavior = var.use_spot ? null : "terminate"
 
   user_data                   = local.user_data
   user_data_replace_on_change = true
@@ -38,8 +45,9 @@ resource "aws_instance" "gpu" {
       market_type = "spot"
 
       # one-time plus terminate: interruption ends the instance and does
-      # not request a replacement. RunInstances accepts this. The older
-      # RequestSpotInstances API is not used.
+      # not request a replacement. RunInstances accepts this and still
+      # records a spot request id. Destroy cancels that request. The
+      # older RequestSpotInstances API is not used.
       spot_options {
         instance_interruption_behavior = "terminate"
         max_price                      = var.spot_max_price
