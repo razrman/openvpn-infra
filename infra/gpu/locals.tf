@@ -27,6 +27,7 @@ locals {
     max_runtime_hours     = var.max_runtime_hours
     retain_model_cache    = var.retain_model_cache
     model_volume_id       = local.model_volume_id
+    use_spot              = var.use_spot
     ssh_authorized_keys   = var.ssh_authorized_keys
   })
 

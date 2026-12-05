@@ -119,6 +119,19 @@ grep -q -- '--api-key-file' "$root/infra/gpu/files/boot.sh" || fail "boot script
 grep -q -- '--host' "$root/infra/gpu/files/boot.sh" || fail "API must bind to an address"
 grep -q -- '--port 1337' "$root/infra/gpu/files/boot.sh" || fail "API must listen on 1337"
 grep -q '/openvpn/gpu/jan-api-key' "$root/infra/gpu/files/boot.sh" || fail "boot script must read the API key parameter"
+grep -q 'cudart-llama-' "$root/infra/gpu/files/boot.sh" || fail "boot must install the CUDA runtime archive"
+grep -q 'libcudart.so.12' "$root/infra/gpu/files/boot.sh" || fail "boot must require libcudart.so.12"
+grep -q 'libcublas.so.12' "$root/infra/gpu/files/boot.sh" || fail "boot must require libcublas.so.12"
+grep -q 'libcublasLt.so.12' "$root/infra/gpu/files/boot.sh" || fail "boot must require libcublasLt.so.12"
+grep -q -- '--list-devices' "$root/infra/gpu/files/boot.sh" || fail "boot must check that llama-server sees a CUDA device"
+if grep -q 'CUDA 12.8 libraries were not on the image' "$root/infra/gpu/files/boot.sh"; then
+  fail "boot must not treat a toolkit directory as the CUDA runtime"
+fi
+grep -q 'ec2:CancelSpotInstanceRequests' "$root/infra/bootstrap/iam_infra.tf" || fail "deploy role must cancel spot requests"
+grep -q 'TerminateThisGpu' "$root/infra/gpu/iam.tf" || fail "gpu role must terminate its own instance"
+grep -q 'terminate-instances' "$root/infra/gpu/files/gpu-watchdog.sh" || fail "watchdog must terminate the instance"
+grep -q 'X-aws-ec2-metadata-token' "$root/infra/gpu/files/gpu-watchdog.sh" || fail "watchdog must use IMDSv2"
+grep -q 'var.use_spot ? null : "terminate"' "$root/infra/gpu/instance.tf" || fail "spot must not set instance initiated shutdown behavior"
 if grep -R -n -E 'BEGIN (OPENSSH |RSA |EC )?PRIVATE KEY' "$root/infra/gpu" "$root/.github/workflows/gpu-up.yml" "$root/.github/workflows/gpu-down.yml"; then
   fail "a private key was committed"
 fi

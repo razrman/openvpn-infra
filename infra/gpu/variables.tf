@@ -107,7 +107,7 @@ variable "n_ctx" {
 
 variable "llama_cpp_build" {
   type        = string
-  description = "llama.cpp release tag whose Ubuntu CUDA 12.8 tarball is installed. b12977 is the build the project's latest release pointed at on 2026-12-04. The asset name is llama-<build>-bin-ubuntu-cuda-12.8-x64.tar.gz. The 12.8 build matches the driver on the Deep Learning Base AMI. The 13.5 build is not used."
+  description = "llama.cpp release tag. Boot installs llama-<build>-bin-ubuntu-cuda-12.8-x64.tar.gz and the matching cudart-llama archive (libcudart.so.12, libcublas.so.12, libcublasLt.so.12) beside the binary. b12977 is the build the project's latest release pointed at on 2026-12-04. The 13.5 build is not used."
   default     = "b12977"
 
   validation {
@@ -146,7 +146,7 @@ variable "model_volume_gb" {
 
 variable "max_runtime_hours" {
   type        = number
-  description = "Shut the instance down this many hours after boot, including model download. 0 disables the limit. The guest shutdown terminates the instance. GPU Infra up reads GPU_MAX_RUNTIME_HOURS when that repository variable is set."
+  description = "Terminate the instance this many hours after boot, including model download. 0 disables the limit. The watchdog calls TerminateInstances. GPU Infra up reads GPU_MAX_RUNTIME_HOURS when that repository variable is set."
   default     = 8
 
   validation {

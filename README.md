@@ -434,7 +434,7 @@ The instance dials the VPN server's current private address, not the public name
 
 Jan's desktop Local API Server is the thing John's other machines already call: OpenAI-compatible `/v1`, port 1337, bearer token. Jan's CLI (`jan serve`, since 0.7.8) can serve a model from a terminal, and it was not used here. The documented way to install that CLI is to launch the desktop app once. Since Jan 0.8.0 the CLI accepts `--n-gpu-layers` and then ignores it; GPU offload comes from a preset the desktop app writes. `--api-key` puts the bearer token on the process command line. The documented bind is localhost.
 
-This stack runs `llama-server` from llama.cpp build `b12977`, the CUDA 12.8 Ubuntu binary, which is the engine Jan uses under that API. The unit is:
+This stack runs `llama-server` from llama.cpp build `b12977`, the CUDA 12.8 Ubuntu binary, which is the engine Jan uses under that API. `libggml-cuda.so` is built with an `$ORIGIN` runpath and needs `libcudart.so.12`, `libcublas.so.12`, and `libcublasLt.so.12` in the same directory. Those three files are not in the binary archive. Boot installs them from the matching `cudart-llama` archive. Without them the process still answers `/health` and runs the model on CPU. Boot refuses to start the service unless `llama-server --list-devices` names a CUDA device. The unit is:
 
 - `--host 10.8.0.14 --port 1337`
 - `--api-key-file` so the bearer token is not a process argument
@@ -444,7 +444,7 @@ This stack runs `llama-server` from llama.cpp build `b12977`, the CUDA 12.8 Ubun
 
 The default model is Qwen2.5-32B-Instruct at Q5_K_M, one file of about 22 GB from `bartowski/Qwen2.5-32B-Instruct-GGUF`. A 32B Q5 leaves room on 48 GB for that context. `GPU_MODEL_URL` replaces the URL. The id clients send is `qwen2.5-32b-instruct` unless `model_alias` is changed.
 
-The image is the current AWS Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04), x86_64, looked up with a data source. It already has the NVIDIA driver and CUDA, and it supports G6e. Ubuntu 24.04 is the glibc that binary needs. There is no Packer image. Baking the model into an AMI would keep a large snapshot on the bill while the GPU is off, and the model URL is a variable. The optional model volume is how a second boot skips the download. The account name on the image is `ubuntu`.
+The image is the current AWS Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04), x86_64, looked up with a data source. It already has the NVIDIA driver (`libcuda.so.1`) and it supports G6e. The CUDA runtime the binary loads is the one shipped next to it, not whichever toolkit directory the AMI happens to symlink as `/usr/local/cuda`. Ubuntu 24.04 is the glibc that binary needs. There is no Packer image. Baking the model into an AMI would keep a large snapshot on the bill while the GPU is off, and the model URL is a variable. The optional model volume is how a second boot skips the download. The account name on the image is `ubuntu`.
 
 ### Grok Bot
 
@@ -473,7 +473,7 @@ us-west-2 list prices, checked against the public price list around 2026-12-03. 
 | Default safety net, spot | at most about 8 hours, about $5.50, then the instance terminates |
 | Left on all month, spot, both limits disabled | about $500. The existing $15 budget alerts. Do not raise it to hide a forgotten GPU |
 
-The spot bid stops at $1.90 per hour. Above that, the launch fails instead of paying toward the on-demand price. Set `GPU_USE_SPOT` to `false` when you want on-demand on purpose. Both the GPU and the VPN server are in `us-west-2a`, so tunnel traffic stays in one zone. The model download is inbound. A forgotten box is stopped by two guest checks, and `shutdown -h now` terminates the instance:
+The spot bid stops at $1.90 per hour. Above that, the launch fails instead of paying toward the on-demand price. Set `GPU_USE_SPOT` to `false` when you want on-demand on purpose. Both the GPU and the VPN server are in `us-west-2a`, so tunnel traffic stays in one zone. The model download is inbound. A forgotten box is ended by two guest checks. The watchdog calls `TerminateInstances` on this instance. Spot will not accept `instance_initiated_shutdown_behavior`, and a plain `shutdown -h` would stop the box and leave the root disk. On-demand still sets that attribute to terminate and uses `shutdown -h` only if the API call fails:
 
 - `max_runtime_hours` (default 8, `GPU_MAX_RUNTIME_HOURS`) starts at boot, including the download. 0 disables it.
 - `idle_shutdown_minutes` (default 60, `GPU_IDLE_SHUTDOWN_MINUTES`) starts once `/health` answers. Traffic on the tunnel to TCP 1337 or TCP 22, or an established session on those ports, resets it. 0 disables it. The max runtime still applies.
@@ -488,7 +488,7 @@ tofu init
 tofu apply
 ```
 
-That apply lets the deploy role create the `openvpn-gpu` role. It does not replace the VPN instance. GPU Infra up fails on IAM until it has been run.
+That apply lets the deploy role create the `openvpn-gpu` role, and it grants `ec2:CancelSpotInstanceRequests` on the same EC2 statement as `TerminateInstances`. It does not replace the VPN instance. GPU Infra up fails on IAM until it has been run. GPU Infra down fails to cancel the spot request until it has been run.
 
 Issue the client. The profile is not required on the GPU; the instance reads SSM. Do not commit a `.ovpn`.
 
@@ -568,7 +568,7 @@ Bootstrap is not planned in GitHub. An empty local state on the runner would ask
 
 The deploy role's trust policy is `sts:AssumeRoleWithWebIdentity` for the two subjects above and audience `sts.amazonaws.com`. Its policies cover the state bucket, the `openvpn-instance` and `openvpn-gpu` roles and instance profiles (not its own trust policy), passing `openvpn-instance`, `openvpn-gpu`, and `openvpn-ami-builder` only to `ec2.amazonaws.com`, reading the `openvpn-ami-builder` instance profile, the security group and instance in us-west-2, associating and disassociating the Elastic IP, and building images. It can deregister an image and delete a snapshot only when that resource is tagged `project=openvpn`. The Build AMI workflow further limits itself to names starting with `openvpn-base-` and keeps the newest 3. The policy still lists creating and deleting a VPC peering connection and creating and deleting routes. The vpn stack no longer calls those actions. The GoNetLogo app stack owns the peering and its routes. It cannot create or delete a VPC, a subnet, an internet gateway, or a route table. It cannot allocate or release an Elastic IP. That stays on the administrator who applies bootstrap. In Route 53 it can call `ChangeResourceRecordSets` only on the existing `app.sapienexmachina.si` zone, and only when every name in the change is `vpn.app.sapienexmachina.si` and every type is `A`. It can read that zone's records so OpenTofu can refresh the one record. It cannot delete the zone or change `gonetlogo.app.sapienexmachina.si`. It can also read the public Amazon Linux AMI parameter and read and write SSM parameters under `/openvpn` (including `/openvpn/secrets`, because the client workflow writes keys, and `/openvpn/network/eip-allocation-id`, which bootstrap writes). KMS decrypt for parameters is limited to calls that SSM makes in this account. The image build can also use a key when EC2 calls KMS, and it can create a grant only for an AWS resource. A deny blocks IAM, S3, SSM, ECR, ECS, and log resources whose names start with `gonetlogo` or `sapienexmachina`, and blocks security-group edits and instance termination against resources tagged with those projects.
 
-The VPN instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/pki/*` and `/openvpn/clients/*`, decrypt via SSM, and write to the one log group. It cannot read `/openvpn/secrets`. The deploy role can also create, delete, and pass `openvpn-gpu`. That instance role is separate. It can read the `gpu-server` certificate and key, the CA certificate, the tls-crypt key, and `/openvpn/gpu/jan-api-key`. It cannot read the CA key or another client's key.
+The VPN instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/pki/*` and `/openvpn/clients/*`, decrypt via SSM, and write to the one log group. It cannot read `/openvpn/secrets`. The deploy role can also create, delete, and pass `openvpn-gpu`. That instance role is separate. It can read the `gpu-server` certificate and key, the CA certificate, the tls-crypt key, and `/openvpn/gpu/jan-api-key`. It cannot read the CA key or another client's key. It can terminate an instance only when that instance is tagged `Name=openvpn-gpu` and `Stack=gpu`. The watchdog uses that because a spot instance will not take a shutdown-behavior change. The deploy role can cancel spot instance requests in us-west-2, on the same statement and region condition as its other EC2 actions. GPU Infra down needs that to destroy the instance.
 
 ## Troubleshooting
 
@@ -591,5 +591,7 @@ The VPN instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/p
 - **GPU Infra up says gpu-server is not active.** Add the client at `10.8.0.14`, then run it again. The workflow does not print the client key.
 - **The instance is up and curl times out.** Infra up has not been run since `access.yaml` gained the `gpu-server` rules, or the client tunnel is down. `Connection refused` means the packet arrived and `gpu-api` is not listening yet.
 - **GPU Infra up failed on iam:PassRole or iam:CreateRole for openvpn-gpu.** Bootstrap has not been applied since that permission was added. `cd infra/bootstrap` and `tofu apply`, then run GPU Infra up again.
+- **GPU Infra down is not allowed to cancel the spot request.** The same bootstrap apply grants `ec2:CancelSpotInstanceRequests`. Run it from the administrator shell, then run GPU Infra down again.
+- **`/health` is ok and `nvidia-smi` shows no process.** The CUDA runtime did not load, so llama-server kept the model in system RAM. Boot now stops before that, and `/var/log/cloud-init-output.log` shows whether `--list-devices` named a CUDA device.
 - **Spot launch failed.** Capacity in `us-west-2a` was missing, or the price was above `spot_max_price` ($1.90 unless you changed it). Retry GPU Infra up, or set `GPU_USE_SPOT` to `false` to pay on-demand.
 - **The box shut itself down.** The idle timer or the 8 hour limit ran. SSM does not count as activity. SSH to port 22 and calls to port 1337 do. GPU Infra up launches another one.
