@@ -3,10 +3,9 @@
 # Idle starts once /health answers. Packets that arrive on tun0 for TCP
 # 1337 or TCP 22, and established SSH or API sessions, reset the idle
 # clock. A local health check does not, because the counters match tun0
-# only. TerminateInstances is required for spot: AWS rejects
-# instance_initiated_shutdown_behavior, and shutdown -h would stop the
-# instance and leave the root disk. On-demand still falls back to
-# shutdown -h, which the stack sets to terminate.
+# only. TerminateInstances is required: AWS rejects a shutdown-behavior
+# change on a spot instance, and shutdown -h would stop the box and
+# leave the root disk.
 set -euo pipefail
 
 if [[ $- == *x* ]]; then
@@ -49,10 +48,6 @@ end_instance() {
   else
     echo "gpu-watchdog: could not read an instance id" >&2
   fi
-  if [ "${USE_SPOT:-true}" != "false" ]; then
-    exit 0
-  fi
-  shutdown -h now
   exit 0
 }
 

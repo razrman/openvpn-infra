@@ -34,6 +34,10 @@ def key_text():
             return handle.read()
     return None
 
+if args[:2] == ["ec2", "get-console-output"]:
+    sys.stdout.write(os.environ.get("FAKE_CONSOLE", "") + "\n")
+    sys.exit(0)
+
 if args[:2] == ["ec2", "describe-instances"]:
     count = "0" if mode == "no-vpn" else "1"
     sys.stdout.write(count + "\n")
@@ -98,7 +102,8 @@ for script in \
   "$root/scripts/gpu-api-key.sh" \
   "$root/scripts/gpu-preflight.sh" \
   "$root/scripts/gpu-ssm-exists.sh" \
-  "$root/scripts/gpu-tf-vars.sh"
+  "$root/scripts/gpu-tf-vars.sh" \
+  "$root/scripts/gpu-console-ready.sh"
 do
   bash -n "$script" || fail "syntax $script"
 done
@@ -131,7 +136,9 @@ grep -q 'ec2:CancelSpotInstanceRequests' "$root/infra/bootstrap/iam_infra.tf" ||
 grep -q 'TerminateThisGpu' "$root/infra/gpu/iam.tf" || fail "gpu role must terminate its own instance"
 grep -q 'terminate-instances' "$root/infra/gpu/files/gpu-watchdog.sh" || fail "watchdog must terminate the instance"
 grep -q 'X-aws-ec2-metadata-token' "$root/infra/gpu/files/gpu-watchdog.sh" || fail "watchdog must use IMDSv2"
-grep -q 'var.use_spot ? null : "terminate"' "$root/infra/gpu/instance.tf" || fail "spot must not set instance initiated shutdown behavior"
+if grep -q 'instance_initiated_shutdown_behavior *=' "$root/infra/gpu/instance.tf"; then
+  fail "spot must not set instance initiated shutdown behavior"
+fi
 if grep -R -n -E 'BEGIN (OPENSSH |RSA |EC )?PRIVATE KEY' "$root/infra/gpu" "$root/.github/workflows/gpu-up.yml" "$root/.github/workflows/gpu-down.yml"; then
   fail "a private key was committed"
 fi
@@ -199,12 +206,19 @@ grep -q "VPN server is running" "$tmp/ready.out" || fail "ready should see the V
 grep -q "Its key was not read" "$tmp/ready.out" || fail "ready should not claim to read the key"
 
 vars="$(env -u GPU_USE_SPOT -u GPU_RETAIN_MODEL_CACHE -u GPU_MODEL_URL -u GPU_MAX_RUNTIME_HOURS -u GPU_IDLE_SHUTDOWN_MINUTES -u GPU_SPOT_MAX_PRICE bash "$root/scripts/gpu-tf-vars.sh" 2>"$tmp/vars.err")"
-printf '%s\n' "$vars" | grep -qx 'TF_VAR_use_spot=true' || fail "default spot"
 printf '%s\n' "$vars" | grep -qx 'TF_VAR_retain_model_cache=false' || fail "default retain"
+if printf '%s\n' "$vars" | grep -q 'TF_VAR_use_spot'; then
+  fail "use_spot must not be passed"
+fi
+grep -q "spot-only" "$tmp/vars.err" || fail "spot-only message"
 grep -q "stack default" "$tmp/vars.err" || fail "default model message"
 
-vars="$(GPU_USE_SPOT=false GPU_RETAIN_MODEL_CACHE=true GPU_MAX_RUNTIME_HOURS=4 bash "$root/scripts/gpu-tf-vars.sh" 2>/dev/null)"
-printf '%s\n' "$vars" | grep -qx 'TF_VAR_use_spot=false' || fail "spot off"
+if GPU_USE_SPOT=false bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"$tmp/usespot.err"; then
+  fail "GPU_USE_SPOT should be rejected"
+fi
+grep -q "spot-only" "$tmp/usespot.err" || fail "GPU_USE_SPOT error text"
+
+vars="$(GPU_RETAIN_MODEL_CACHE=true GPU_MAX_RUNTIME_HOURS=4 bash "$root/scripts/gpu-tf-vars.sh" 2>/dev/null)"
 printf '%s\n' "$vars" | grep -qx 'TF_VAR_retain_model_cache=true' || fail "retain on"
 printf '%s\n' "$vars" | grep -qx 'TF_VAR_max_runtime_hours=4' || fail "runtime"
 
@@ -222,5 +236,39 @@ if GPU_MAX_RUNTIME_HOURS='8h' bash "$root/scripts/gpu-tf-vars.sh" >/dev/null 2>"
   fail "runtime must be a whole number"
 fi
 grep -q "whole number" "$tmp/hours.err" || fail "runtime error text"
+
+if grep -n -E 'use_spot|GPU_USE_SPOT|on-demand|start-session' \
+  "$root/infra/gpu/instance.tf" \
+  "$root/infra/gpu/variables.tf" \
+  "$root/infra/gpu/outputs.tf" \
+  "$root/.github/workflows/gpu-up.yml" \
+  "$root/.github/workflows/gpu-down.yml"; then
+  fail "GPU stack still has an on-demand switch or Session Manager"
+fi
+grep -q 'instance_market_type = "spot"' "$root/infra/gpu/locals.tf" || fail "market type must be spot"
+grep -q 'market_type *= *local.instance_market_type' "$root/infra/gpu/instance.tf" || fail "instance must use the spot market type"
+grep -q 'instance_market_type == "spot"' "$root/infra/gpu/instance.tf" || fail "spot precondition missing"
+grep -q 'instance_lifecycle == "spot"' "$root/infra/gpu/instance.tf" || fail "spot postcondition missing"
+gpu_readme="$(awk '/^## GPU model server$/,/^## Pull requests$/' "$root/README.md")"
+if printf '%s\n' "$gpu_readme" | grep -E -q 'on-demand|GPU_USE_SPOT|start-session'; then
+  fail "GPU README section still mentions on-demand or Session Manager"
+fi
+grep -q 'gpu: API is ready' "$root/infra/gpu/files/boot.sh" || fail "boot script must report ready"
+grep -q '/dev/console' "$root/infra/gpu/files/boot.sh" || fail "ready line must reach the serial console"
+
+FAKE_CONSOLE=$'boot line\ngpu: API is ready on 10.8.0.14:1337\n' \
+  GPU_READY_TIMEOUT_SECONDS=5 \
+  bash "$root/scripts/gpu-console-ready.sh" i-0123456789abcdef0 >"$tmp/ready-console.out" 2>"$tmp/ready-console.err"
+grep -q 'gpu: API is ready on 10.8.0.14:1337' "$tmp/ready-console.out" || fail "console ready line"
+if grep -q 'boot line' "$tmp/ready-console.out"; then
+  fail "raw console was printed"
+fi
+
+if FAKE_CONSOLE='still booting' GPU_READY_TIMEOUT_SECONDS=0 \
+  bash "$root/scripts/gpu-console-ready.sh" i-0123456789abcdef0 >"$tmp/wait-console.out" 2>"$tmp/wait-console.err"; then
+  fail "missing ready line should fail"
+fi
+grep -q 'http://10.8.0.14:1337/health' "$tmp/wait-console.err" || fail "health curl hint"
+grep -q 'ssh ubuntu@10.8.0.14' "$tmp/wait-console.err" || fail "ssh hint"
 
 echo "test-gpu: ok"

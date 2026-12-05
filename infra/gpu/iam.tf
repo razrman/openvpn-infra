@@ -12,14 +12,9 @@ data "aws_iam_policy_document" "gpu_assume" {
 
 resource "aws_iam_role" "gpu" {
   name                 = "openvpn-gpu"
-  description          = "GPU model server. Session Manager, its own VPN client material, and the Jan API key."
+  description          = "GPU model server. Reads its own VPN client material and the Jan API key from SSM Parameter Store."
   assume_role_policy   = data.aws_iam_policy_document.gpu_assume.json
   max_session_duration = 3600
-}
-
-resource "aws_iam_role_policy_attachment" "ssm" {
-  role       = aws_iam_role.gpu.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_role_policy" "gpu" {

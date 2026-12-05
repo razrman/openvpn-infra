@@ -71,7 +71,6 @@ jobs:
 
       - name: Set GPU settings
         env:
-          GPU_USE_SPOT: ${{ vars.GPU_USE_SPOT }}
           GPU_RETAIN_MODEL_CACHE: ${{ vars.GPU_RETAIN_MODEL_CACHE }}
           GPU_MODEL_URL: ${{ vars.GPU_MODEL_URL }}
           GPU_MAX_RUNTIME_HOURS: ${{ vars.GPU_MAX_RUNTIME_HOURS }}

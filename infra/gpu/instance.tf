@@ -12,15 +12,12 @@ resource "aws_instance" "gpu" {
   associate_public_ip_address = true
   source_dest_check           = true
 
-  # On-demand, guest shutdown terminates the instance and the root
-  # volume. Do not set this for spot. Provider 6.72.0 puts the value on
-  # RunInstances and then calls ModifyInstanceAttribute. AWS accepts the
-  # launch and rejects the modify ("Modifying instanceInitiatedShutdownBehavior
-  # is not supported for spot instances"), so apply fails after the
-  # instance is already running. The watchdog terminates a spot instance
-  # through the API instead. Omitting the argument leaves the provider's
-  # post-create modify untriggered.
-  instance_initiated_shutdown_behavior = var.use_spot ? null : "terminate"
+  # Do not set instance_initiated_shutdown_behavior. This stack is
+  # spot-only. Provider 6.72.0 puts the value on RunInstances and then
+  # calls ModifyInstanceAttribute. AWS accepts the launch and rejects
+  # the modify for a spot instance, so apply fails after the instance
+  # is already running. The watchdog calls TerminateInstances. Omitting
+  # the argument leaves that post-create modify untriggered.
 
   user_data                   = local.user_data
   user_data_replace_on_change = true
@@ -38,21 +35,17 @@ resource "aws_instance" "gpu" {
     delete_on_termination = true
   }
 
-  dynamic "instance_market_options" {
-    for_each = var.use_spot ? [1] : []
+  # Spot only. One-time plus terminate: interruption ends the instance
+  # and does not request a replacement. RunInstances accepts this and
+  # still records a spot request id. Destroy cancels that request. The
+  # older RequestSpotInstances API is not used.
+  instance_market_options {
+    market_type = local.instance_market_type
 
-    content {
-      market_type = "spot"
-
-      # one-time plus terminate: interruption ends the instance and does
-      # not request a replacement. RunInstances accepts this and still
-      # records a spot request id. Destroy cancels that request. The
-      # older RequestSpotInstances API is not used.
-      spot_options {
-        instance_interruption_behavior = "terminate"
-        max_price                      = var.spot_max_price
-        spot_instance_type             = "one-time"
-      }
+    spot_options {
+      instance_interruption_behavior = "terminate"
+      max_price                      = var.spot_max_price
+      spot_instance_type             = "one-time"
     }
   }
 
@@ -84,6 +77,16 @@ resource "aws_instance" "gpu" {
     precondition {
       condition     = var.retain_model_cache || var.root_volume_gb >= local.ami_root_gb + 40
       error_message = "The model is stored on the root disk. root_volume_gb must be at least 40 GB larger than the AMI snapshot (${local.ami_root_gb} GB). Raise root_volume_gb, or set retain_model_cache."
+    }
+
+    precondition {
+      condition     = local.instance_market_type == "spot"
+      error_message = "The GPU instance must be spot. This stack has no other launch type."
+    }
+
+    postcondition {
+      condition     = self.instance_lifecycle == "spot"
+      error_message = "The GPU instance was not spot. This stack refuses any other launch type."
     }
   }
 }

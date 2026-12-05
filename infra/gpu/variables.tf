@@ -33,20 +33,14 @@ variable "instance_type" {
   }
 }
 
-variable "use_spot" {
-  type        = bool
-  description = "Launch a one-time spot instance that terminates on interruption. Set false to pay on-demand instead. GPU Infra up reads GPU_USE_SPOT when that repository variable is set."
-  default     = true
-}
-
 variable "spot_max_price" {
   type        = string
-  description = "Maximum spot price per hour. g6e.xlarge spot in us-west-2a was about 1.86 on 2026-12-04, close to its on-demand price. The default caps the bid just above that. Empty is not accepted. Set use_spot to false to pay on-demand."
+  description = "Maximum spot price per hour. g6e.xlarge spot in us-west-2a was about 1.86 on 2026-12-04. The default caps the bid at 1.90. Above the cap, the launch fails. This stack does not launch any other way."
   default     = "1.90"
 
   validation {
     condition     = can(regex("^[0-9]+(\\.[0-9]{1,4})?$", var.spot_max_price)) && tonumber(var.spot_max_price) > 0 && tonumber(var.spot_max_price) <= 2.5
-    error_message = "spot_max_price must be a price per hour from just above 0 through 2.50. On-demand is about 2.24. Set use_spot to false instead of raising this above the spot market."
+    error_message = "spot_max_price must be a price per hour from just above 0 through 2.50. g6e.xlarge spot in us-west-2a was about 1.86, and the default bid is 1.90."
   }
 }
 

@@ -67,13 +67,6 @@ case "$RETAIN_MODEL_CACHE" in
     exit 1
     ;;
 esac
-case "$USE_SPOT" in
-  true|false) ;;
-  *)
-    echo "gpu: USE_SPOT must be true or false" >&2
-    exit 1
-    ;;
-esac
 case "$MODEL_VOLUME_ID" in
   ""|vol-*) ;;
   *)
@@ -284,7 +277,7 @@ EOF
   systemctl start --no-block gpu-sshd.service
   echo "gpu: SSH keys installed for ${SSH_USER}. sshd binds to ${VPN_IP} once the tunnel is up."
 else
-  echo "gpu: no SSH public keys. sshd is unchanged. Session Manager still works."
+  echo "gpu: no SSH public keys. sshd is unchanged."
 fi
 
 echo "gpu: installing llama.cpp ${LLAMA_CPP_BUILD}"
@@ -434,8 +427,17 @@ deadline=$((SECONDS + 1200))
 until curl -fsS --max-time 2 "http://${VPN_IP}:1337/health" >/dev/null 2>&1; do
   if [ "$SECONDS" -ge "$deadline" ]; then
     echo "gpu: the API did not become ready. journalctl -u gpu-api shows why. The watchdog still shuts the instance down." >&2
+    if [ -c /dev/console ]; then
+      echo "gpu: the API did not become ready" >/dev/console || true
+    fi
     exit 1
   fi
   sleep 5
 done
-echo "gpu: API is ready on ${VPN_IP}:1337"
+# /dev/console is what EC2 get-console-output returns. Cloud-init's own
+# log is not. The line has no key material.
+ready="gpu: API is ready on ${VPN_IP}:1337"
+printf '%s\n' "$ready"
+if [ -c /dev/console ]; then
+  printf '%s\n' "$ready" >/dev/console || true
+fi
