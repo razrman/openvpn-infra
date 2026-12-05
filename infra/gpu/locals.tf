@@ -1,4 +1,7 @@
 locals {
+  # Hardcoded so a plan fails if this is changed to anything else.
+  instance_market_type = "spot"
+
   # Snapshot size of the AMI root volume. The instance refuses to launch
   # with a smaller disk. ebs is a single nested block on this data source.
   ami_root_device = one([

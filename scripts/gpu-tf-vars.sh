@@ -4,14 +4,10 @@
 # passed by the workflow, not by this script.
 set -euo pipefail
 
-case "${GPU_USE_SPOT:-}" in
-  ""|true|TRUE|True) use_spot=true ;;
-  false|FALSE|False) use_spot=false ;;
-  *)
-    echo "GPU_USE_SPOT must be true or false" >&2
-    exit 1
-    ;;
-esac
+if [ -n "${GPU_USE_SPOT:-}" ]; then
+  echo "GPU_USE_SPOT is not used. The GPU stack is spot-only. Delete that repository variable." >&2
+  exit 1
+fi
 
 case "${GPU_RETAIN_MODEL_CACHE:-}" in
   ""|false|FALSE|False) retain=false ;;
@@ -22,7 +18,6 @@ case "${GPU_RETAIN_MODEL_CACHE:-}" in
     ;;
 esac
 
-printf 'TF_VAR_use_spot=%s\n' "$use_spot"
 printf 'TF_VAR_retain_model_cache=%s\n' "$retain"
 
 if [ -n "${GPU_MODEL_URL:-}" ]; then
@@ -73,7 +68,7 @@ if [ -n "${GPU_SPOT_MAX_PRICE:-}" ]; then
   printf 'TF_VAR_spot_max_price=%s\n' "$GPU_SPOT_MAX_PRICE"
 fi
 
-echo "GPU settings: use_spot=${use_spot} retain_model_cache=${retain}" >&2
+echo "GPU settings: spot-only retain_model_cache=${retain}" >&2
 if [ -n "${GPU_MODEL_URL:-}" ]; then
   echo "GPU model URL overridden." >&2
 else

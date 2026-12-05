@@ -20,7 +20,7 @@ jobs:
   apply:
     name: Apply gpu stack
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     environment: production
     permissions:
       contents: read
@@ -92,7 +92,6 @@ jobs:
 
       - name: Set GPU settings
         env:
-          GPU_USE_SPOT: ${{ vars.GPU_USE_SPOT }}
           GPU_RETAIN_MODEL_CACHE: ${{ vars.GPU_RETAIN_MODEL_CACHE }}
           GPU_MODEL_URL: ${{ vars.GPU_MODEL_URL }}
           GPU_MAX_RUNTIME_HOURS: ${{ vars.GPU_MAX_RUNTIME_HOURS }}
@@ -114,4 +113,6 @@ jobs:
           echo "model_alias=$(tofu output -raw model_alias)"
           echo "ssh_user=$(tofu output -raw ssh_user)"
           echo "jan_api_key_parameter=$(tofu output -raw jan_api_key_parameter)"
+          echo "instance_market_type=$(tofu output -raw instance_market_type)"
           echo "The API key value is not in this log. Read the parameter from an admin shell when you curl."
+          bash "$GITHUB_WORKSPACE/scripts/gpu-console-ready.sh" "$(tofu output -raw instance_id)"

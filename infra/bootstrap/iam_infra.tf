@@ -111,8 +111,10 @@ data "aws_iam_policy_document" "infra" {
   # bootstrap allocated. The peering and route actions below stay on
   # this policy. infra/vpn no longer calls them. The GoNetLogo app stack
   # owns the peering and its routes. The GPU stack uses these same EC2
-  # actions, including RunInstances with spot market options. It does
-  # not call RequestSpotInstances.
+  # actions, including RunInstances with spot market options. Destroy
+  # cancels the spot request RunInstances created. RequestSpotInstances
+  # is not used. CancelSpotInstanceRequests is on this statement, with
+  # the same resource and region condition as TerminateInstances.
   statement {
     sid    = "NetworkAndInstance"
     effect = "Allow"
@@ -121,6 +123,7 @@ data "aws_iam_policy_document" "infra" {
       "ec2:AssociateAddress",
       "ec2:AuthorizeSecurityGroupEgress",
       "ec2:AuthorizeSecurityGroupIngress",
+      "ec2:CancelSpotInstanceRequests",
       "ec2:CreateNetworkInterface",
       "ec2:CreateRoute",
       "ec2:CreateSecurityGroup",

@@ -18,35 +18,29 @@ variable "default_vpc_id" {
 
 variable "instance_az" {
   type        = string
-  description = "Availability zone for the instance and, when retained, the model volume. g6e.2xlarge spot in us-west-2a is the capacity this stack is sized for. A retained volume cannot move to another zone without a snapshot."
+  description = "Availability zone for the instance and, when retained, the model volume. g6e.xlarge spot in us-west-2a is the capacity this stack is sized for. A retained volume cannot move to another zone without a snapshot."
   default     = "us-west-2a"
 }
 
 variable "instance_type" {
   type        = string
-  description = "GPU instance type. The account spot quota used here is 8 vCPU, which is exactly one g6e.2xlarge (1x L40S, 48 GB). Do not launch a second one."
-  default     = "g6e.2xlarge"
+  description = "GPU instance type. g6e.xlarge (1x L40S 48 GB, 4 vCPU, 32 GB RAM). The account spot quota is 8 vCPU. Do not launch a second one."
+  default     = "g6e.xlarge"
 
   validation {
-    condition     = var.instance_type == "g6e.2xlarge"
-    error_message = "instance_type must be g6e.2xlarge. The spot quota is 8 vCPU, which is this size and no larger."
+    condition     = var.instance_type == "g6e.xlarge"
+    error_message = "instance_type must be g6e.xlarge."
   }
-}
-
-variable "use_spot" {
-  type        = bool
-  description = "Launch a one-time spot instance that terminates on interruption. Set false to pay on-demand instead. GPU Infra up reads GPU_USE_SPOT when that repository variable is set."
-  default     = true
 }
 
 variable "spot_max_price" {
   type        = string
-  description = "Maximum spot price per hour. The us-west-2 price is about 0.65. The default stops a spike from bidding up toward the on-demand price. Empty is not accepted. Set use_spot to false to pay on-demand."
-  default     = "1.00"
+  description = "Maximum spot price per hour. g6e.xlarge spot in us-west-2a was about 1.86 on 2026-12-04. The default caps the bid at 1.90. Above the cap, the launch fails. This stack does not launch any other way."
+  default     = "1.90"
 
   validation {
     condition     = can(regex("^[0-9]+(\\.[0-9]{1,4})?$", var.spot_max_price)) && tonumber(var.spot_max_price) > 0 && tonumber(var.spot_max_price) <= 2.5
-    error_message = "spot_max_price must be a price per hour from just above 0 through 2.50. On-demand is about 2.24. Set use_spot to false instead of raising this above the spot market."
+    error_message = "spot_max_price must be a price per hour from just above 0 through 2.50. g6e.xlarge spot in us-west-2a was about 1.86, and the default bid is 1.90."
   }
 }
 
@@ -107,7 +101,7 @@ variable "n_ctx" {
 
 variable "llama_cpp_build" {
   type        = string
-  description = "llama.cpp release tag whose Ubuntu CUDA 12.8 tarball is installed. b12977 is the build the project's latest release pointed at on 2026-12-04. The asset name is llama-<build>-bin-ubuntu-cuda-12.8-x64.tar.gz. The 12.8 build matches the driver on the Deep Learning Base AMI. The 13.5 build is not used."
+  description = "llama.cpp release tag. Boot installs llama-<build>-bin-ubuntu-cuda-12.8-x64.tar.gz and the matching cudart-llama archive (libcudart.so.12, libcublas.so.12, libcublasLt.so.12) beside the binary. b12977 is the build the project's latest release pointed at on 2026-12-04. The 13.5 build is not used."
   default     = "b12977"
 
   validation {
@@ -146,7 +140,7 @@ variable "model_volume_gb" {
 
 variable "max_runtime_hours" {
   type        = number
-  description = "Shut the instance down this many hours after boot, including model download. 0 disables the limit. The guest shutdown terminates the instance. GPU Infra up reads GPU_MAX_RUNTIME_HOURS when that repository variable is set."
+  description = "Terminate the instance this many hours after boot, including model download. 0 disables the limit. The watchdog calls TerminateInstances. GPU Infra up reads GPU_MAX_RUNTIME_HOURS when that repository variable is set."
   default     = 8
 
   validation {

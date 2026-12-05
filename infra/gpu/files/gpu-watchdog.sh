@@ -1,10 +1,11 @@
 #!/bin/bash
-# Shut the instance down after max runtime, or after the API has been idle.
+# Terminate the instance after max runtime, or after the API has been idle.
 # Idle starts once /health answers. Packets that arrive on tun0 for TCP
 # 1337 or TCP 22, and established SSH or API sessions, reset the idle
 # clock. A local health check does not, because the counters match tun0
-# only. shutdown -h now terminates the box: the stack sets
-# instance_initiated_shutdown_behavior to terminate.
+# only. TerminateInstances is required: AWS rejects a shutdown-behavior
+# change on a spot instance, and shutdown -h would stop the box and
+# leave the root disk.
 set -euo pipefail
 
 if [[ $- == *x* ]]; then
@@ -28,6 +29,28 @@ case "${IDLE_SHUTDOWN_MINUTES:-}" in
   ''|*[!0-9]*) exit 0 ;;
 esac
 
+end_instance() {
+  local why="$1"
+  local token="" instance_id=""
+  echo "gpu-watchdog: ${why}, terminating" >&2
+  token="$(curl -fsS --max-time 2 -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60" || true)"
+  token="${token%%$'\n'}"
+  if [ -n "$token" ]; then
+    instance_id="$(curl -fsS --max-time 2 -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/instance-id || true)"
+    instance_id="${instance_id%%$'\n'}"
+  fi
+  if [[ "$instance_id" =~ ^i-[0-9a-f]+$ ]] && command -v aws >/dev/null 2>&1; then
+    if aws ec2 terminate-instances --region "$AWS_REGION" --instance-ids "$instance_id" >/dev/null; then
+      echo "gpu-watchdog: terminate requested for ${instance_id}" >&2
+      exit 0
+    fi
+    echo "gpu-watchdog: terminate-instances failed" >&2
+  else
+    echo "gpu-watchdog: could not read an instance id" >&2
+  fi
+  exit 0
+}
+
 state_dir=/var/lib/gpu-watchdog
 install -d -m 0700 "$state_dir"
 now="$(date +%s)"
@@ -45,9 +68,7 @@ esac
 if [ "$MAX_RUNTIME_HOURS" -gt 0 ]; then
   limit=$((started + MAX_RUNTIME_HOURS * 3600))
   if [ "$now" -ge "$limit" ]; then
-    echo "gpu-watchdog: max runtime of ${MAX_RUNTIME_HOURS}h reached, shutting down" >&2
-    shutdown -h now
-    exit 0
+    end_instance "max runtime of ${MAX_RUNTIME_HOURS}h reached"
   fi
 fi
 
@@ -113,6 +134,5 @@ esac
 
 idle_for=$((now - since))
 if [ "$idle_for" -ge $((IDLE_SHUTDOWN_MINUTES * 60)) ]; then
-  echo "gpu-watchdog: no API or SSH traffic for ${IDLE_SHUTDOWN_MINUTES} minutes, shutting down" >&2
-  shutdown -h now
+  end_instance "no API or SSH traffic for ${IDLE_SHUTDOWN_MINUTES} minutes"
 fi
