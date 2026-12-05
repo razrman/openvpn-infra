@@ -489,6 +489,15 @@ tofu apply
 
 That apply lets the deploy role create the `openvpn-gpu` role, and it grants `ec2:CancelSpotInstanceRequests` on the same EC2 statement as `TerminateInstances`. It does not replace the VPN instance. GPU Infra up fails on IAM until it has been run. GPU Infra down fails to cancel the spot request until it has been run.
 
+Spot also needs the account's EC2 Spot service-linked role, which the deploy role is not allowed to create. It is created once per account and is free. From the same administrator shell:
+
+```bash
+aws iam get-role --role-name AWSServiceRoleForEC2Spot >/dev/null 2>&1 \
+  || aws iam create-service-linked-role --aws-service-name spot.amazonaws.com
+```
+
+In account 457504029722 it was created on 2026-12-04.
+
 Issue the client. The profile is not required on the GPU; the instance reads SSM. Do not commit a `.ovpn`.
 
 ```bash
@@ -593,8 +602,10 @@ The VPN instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/p
 - **GPU Infra up says gpu-server is not active.** Add the client at `10.8.0.14`, then run it again. The workflow does not print the client key.
 - **The instance is up and curl times out.** Infra up has not been run since `access.yaml` gained the `gpu-server` rules, or the client tunnel is down. `Connection refused` means the packet arrived and `gpu-api` is not listening yet.
 - **GPU Infra up failed on iam:PassRole or iam:CreateRole for openvpn-gpu.** Bootstrap has not been applied since that permission was added. `cd infra/bootstrap` and `tofu apply`, then run GPU Infra up again.
+- **GPU Infra up failed with `AuthFailure.ServiceLinkedRoleCreationNotPermitted`.** The `AWSServiceRoleForEC2Spot` role does not exist yet. Create it once from an administrator shell (see After this change is merged), then run GPU Infra up again.
+- **Spot launch failed.** Capacity in `us-west-2a` was missing, or the price was above `spot_max_price` ($1.00 unless you changed it). Retry GPU Infra up, or set `GPU_USE_SPOT` to `false` to pay on-demand.
+- **The box shut itself down.** The idle timer or the 8 hour limit ran. SSM does not count as activity. SSH to port 22 and calls to port 1337 do. GPU Infra up launches another one.
 - **GPU Infra down is not allowed to cancel the spot request.** The same bootstrap apply grants `ec2:CancelSpotInstanceRequests`. Run it from the administrator shell, then run GPU Infra down again.
 - **`/health` is ok and `nvidia-smi` shows no process.** The CUDA runtime did not load, so llama-server kept the model in system RAM. Boot now stops before that, and `/var/log/cloud-init-output.log` shows whether `--list-devices` named a CUDA device.
-- **Spot launch failed.** Capacity in `us-west-2a` was missing, or the price was above `spot_max_price` ($1.90 unless you changed it). Retry GPU Infra up.
-- **The box shut itself down.** The idle timer or the 8 hour limit ran. SSH to port 22 and calls to port 1337 count as activity. GPU Infra up launches another one.
+ther one.
 - **GPU Infra up did not see `gpu: API is ready`.** The console lags. From a connected client, `curl -fsS --max-time 10 http://10.8.0.14:1337/health`, or `ssh ubuntu@10.8.0.14` from `linux-box` or `desktop-crnncuc`.
