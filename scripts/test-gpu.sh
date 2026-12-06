@@ -138,6 +138,23 @@ grep -q -- '--flash-attn on' "$root/infra/gpu/files/boot.sh" || fail "boot must 
 if grep -q -- '--parallel 1' "$root/infra/gpu/files/boot.sh"; then
   fail "boot must not pin llama-server to one slot"
 fi
+if grep -q -- '--threads' "$root/infra/gpu/files/boot.sh"; then
+  fail "llama-server thread count stays at the b12977 physical-core default for 8 vCPU"
+fi
+grep -q 'default     = "g6e.2xlarge"' "$root/infra/gpu/variables.tf" || fail "instance type must default to g6e.2xlarge"
+grep -q 'var.instance_type == "g6e.2xlarge"' "$root/infra/gpu/variables.tf" || fail "instance type validation must allow only g6e.2xlarge"
+grep -q 'default     = "1.00"' "$root/infra/gpu/variables.tf" || fail "spot bid default must be 1.00"
+grep -q 'tonumber(var.spot_max_price) <= 2.5' "$root/infra/gpu/variables.tf" || fail "spot bid upper bound must stay 2.50"
+if grep -n -E 'g6e\.xlarge([^.]|$)|1\.90|1\.86' \
+  "$root/infra/gpu/variables.tf" \
+  "$root/infra/gpu/files/boot.sh" \
+  "$root/infra/README.md" \
+  "$root/README.md" \
+  "$root/.github/workflows/gpu-up.yml" \
+  "$root/.github/workflows/gpu-down.yml" \
+  "$root/scripts/gpu-tf-vars.sh"; then
+  fail "old g6e.xlarge size or spot price is still documented"
+fi
 grep -q 'qwen2.5-coder-32b-instruct-q5_k_m.gguf' "$root/infra/gpu/variables.tf" || fail "default model must be the coder Q5_K_M file"
 grep -q 'default     = "qwen2.5-coder-32b-instruct"' "$root/infra/gpu/variables.tf" || fail "default model id must be qwen2.5-coder-32b-instruct"
 grep -q 'qwen2.5-coder-32b-instruct' "$root/README.md" || fail "README must name the coder model id"

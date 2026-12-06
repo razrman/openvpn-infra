@@ -429,6 +429,9 @@ fi
 # Qwen2.5-Coder-32B KV is 64 layers, 8 heads, head dim 128. q8_0 is
 # 136 KiB per token, 17 GiB for that pool, about 39.5 GiB with the
 # 21.7 GiB Q5_K_M file. A quantized V cache requires flash attention.
+# Generation threads stay at b12977's physical-core default. g6e.2xlarge
+# is 8 vCPU, 4 cores, 2 threads per core, so that default is 4. The
+# L40S does the matmul. Sibling threads stay free for the tunnel.
 cat > /etc/systemd/system/gpu-api.service <<EOF
 [Unit]
 Description=OpenAI-compatible API on the VPN address
