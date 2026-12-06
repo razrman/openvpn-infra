@@ -422,7 +422,7 @@ The parameter has to go too. It holds the allocation id. The next `tofu apply` i
 
 ## GPU model server
 
-A separate stack, `infra/gpu`, launches one `g6e.xlarge` (1x L40S 48 GB, 4 vCPU, 32 GB RAM) in the same default VPC and the `us-west-2a` subnet. It joins the tunnel as its own client, `gpu-server` at `10.8.0.14`, and serves an OpenAI-compatible `/v1` on TCP 1337 bound to that address. The instance is spot only: one-time, terminate on interruption, maximum price $1.90 per hour. The plan refuses any other market type. The spot quota in this account is 8 vCPU, so this is the only GPU box.
+A separate stack, `infra/gpu`, launches one `g6e.2xlarge` (1x L40S 48 GB, 8 vCPU, 64 GB RAM) in the same default VPC and the `us-west-2a` subnet. It joins the tunnel as its own client, `gpu-server` at `10.8.0.14`, and serves an OpenAI-compatible `/v1` on TCP 1337 bound to that address. The instance is spot only: one-time, terminate on interruption, maximum price $1.00 per hour. The plan refuses any other market type. The spot quota in this account is 8 vCPU, which this uses fully, so never launch a second one.
 
 **GPU Infra up** and **GPU Infra down** are their own workflow_dispatch workflows. They do not apply or destroy `infra/vpn`, and they do not share its concurrency group. GPU Infra up exits immediately if the VPN instance is not running. It still does not install `access.yaml`. That file is on the VPN server, so Infra up has to run after this change or the new rules are not there.
 
@@ -443,6 +443,7 @@ This stack runs `llama-server` from llama.cpp build `b12977`, the CUDA 12.8 Ubun
 - `--parallel 8` and `--cont-batching`, so eight requests share one decode batch. In b12977 continuous batching is already the default. The unit passes the flag.
 - `--no-kv-unified` and `--ctx-size 131072`. With the cache split, b12977 sets each slot to `n_ctx / n_parallel` and pads that share up to a multiple of 256. 131072 / 8 = 16384, which is already a multiple of 256, so the pool stays 131072. An explicit `--parallel` leaves the cache split. `--no-kv-unified` keeps that split.
 - `--cache-type-k q8_0` and `--cache-type-v q8_0`
+- Thread count is b12977's physical-core default. This instance is 8 vCPU, 4 cores, and 2 threads per core, so that default is 4. The unit leaves it unset. The L40S does the matrix work, and the sibling threads stay available for the tunnel and the watchdog.
 
 The default model is Qwen2.5-Coder-32B-Instruct at Q5_K_M, one file from the official `Qwen/Qwen2.5-Coder-32B-Instruct-GGUF` repository: `qwen2.5-coder-32b-instruct-q5_k_m.gguf`, 23,262,156,992 bytes. `GPU_MODEL_URL` still replaces the URL. The id clients send is `qwen2.5-coder-32b-instruct` unless `model_alias` is changed.
 
@@ -470,17 +471,17 @@ That session is the manual step: install the official Linux package, then sign i
 
 ### Cost
 
-us-west-2 list prices. Not a bill. `g6e.xlarge` spot in `us-west-2a` was about $1.86 per hour on 2026-12-04. The bid cap is $1.90.
+us-west-2 list prices. Not a bill. `g6e.2xlarge` spot in `us-west-2a` was about $0.59 per hour on 2026-12-06, and about $0.59 to $0.66 through that week. The bid cap is $1.00.
 
 | State | About |
 | --- | --- |
 | Off, no model volume | $0. No Elastic IP, and the root disk is deleted with the instance |
 | Off, 100 GB model volume retained | $8 a month (gp3 at $0.08 per GB-month) |
-| Running | about $1.89 an hour: instance about $1.86, public IPv4 $0.005, 200 GB gp3 about $0.022 |
-| Default safety net | at most about 8 hours, about $15, then the instance terminates |
-| Left on all month, both limits disabled | about $1,380. The existing $15 budget alerts. Do not raise it to hide a forgotten GPU |
+| Running | about $0.62 an hour: instance about $0.59, public IPv4 $0.005, 200 GB gp3 about $0.022 |
+| Default safety net | at most about 8 hours, about $5, then the instance terminates |
+| Left on all month, both limits disabled | about $450. The existing $15 budget alerts. Do not raise it to hide a forgotten GPU |
 
-The spot bid stops at $1.90 per hour. Above that, the launch fails. Both the GPU and the VPN server are in `us-west-2a`, so tunnel traffic stays in one zone. The model download is inbound. A forgotten box is ended by two guest checks. The watchdog calls `TerminateInstances` on this instance. A spot instance will not accept a shutdown-behavior change, and a plain `shutdown -h` would stop the box and leave the root disk:
+The spot bid stops at $1.00 per hour. Above that, the launch fails. Both the GPU and the VPN server are in `us-west-2a`, so tunnel traffic stays in one zone. The model download is inbound. A forgotten box is ended by two guest checks. The watchdog calls `TerminateInstances` on this instance. A spot instance will not accept a shutdown-behavior change, and a plain `shutdown -h` would stop the box and leave the root disk:
 
 - `max_runtime_hours` (default 8, `GPU_MAX_RUNTIME_HOURS`) starts at boot, including the download. 0 disables it.
 - `idle_shutdown_minutes` (default 60, `GPU_IDLE_SHUTDOWN_MINUTES`) starts once `/health` answers. Traffic on the tunnel to TCP 1337 or TCP 22, or an established session on those ports, resets it. 0 disables it. The max runtime still applies.
@@ -526,7 +527,7 @@ Optional repository variables (Settings → Secrets and variables → Actions �
 | `GPU_N_CTX` | `131072` |
 | `GPU_MAX_RUNTIME_HOURS` | `8` |
 | `GPU_IDLE_SHUTDOWN_MINUTES` | `60` |
-| `GPU_SPOT_MAX_PRICE` | `1.90` |
+| `GPU_SPOT_MAX_PRICE` | `1.00` |
 
 `VPN_SSH_AUTHORIZED_KEYS` is the existing variable. Set it before GPU Infra up if you want SSH.
 
@@ -607,15 +608,14 @@ The VPN instance role is `AmazonSSMManagedInstanceCore` plus read of `/openvpn/p
 - **Home internet died after connecting.** The profile or the server is pushing `redirect-gateway`. Neither file in this repo does. Disconnect and check the imported profile.
 - **Revoke did not drop a live session.** The sync timer restarts OpenVPN within about a minute of the CRL change. `sudo systemctl restart openvpn-server@server` from Session Manager does it immediately.
 - **PKI lock is held.** Another add, revoke, or init is running, or a runner was killed. Wait 15 minutes, or delete the SSM parameter `/openvpn/secrets/lock` if you are sure nothing else is writing the CA.
-- **Budget mail never arrives.** Open the confirmation link AWS sent to `budget_email`. A running GPU trips the $15 budget on purpose.
+- **Budget mail never arrives.** Open the confirmation link AWS sent to `budget_email`. A GPU left on with both shutdown limits disabled trips the $15 budget in about a day.
 - **GPU Infra up says the VPN server is not running.** Run Infra up and wait until the `openvpn` instance is running. GPU Infra up does not start it.
 - **GPU Infra up says gpu-server is not active.** Add the client at `10.8.0.14`, then run it again. The workflow does not print the client key.
 - **The instance is up and curl times out.** Infra up has not been run since `access.yaml` gained the `gpu-server` rules, or the client tunnel is down. `Connection refused` means the packet arrived and `gpu-api` is not listening yet.
 - **GPU Infra up failed on iam:PassRole or iam:CreateRole for openvpn-gpu.** Bootstrap has not been applied since that permission was added. `cd infra/bootstrap` and `tofu apply`, then run GPU Infra up again.
 - **GPU Infra up failed with `AuthFailure.ServiceLinkedRoleCreationNotPermitted`.** The `AWSServiceRoleForEC2Spot` role does not exist yet. Create it once from an administrator shell (see After this change is merged), then run GPU Infra up again.
-- **Spot launch failed.** Capacity in `us-west-2a` was missing, or the price was above `spot_max_price` ($1.00 unless you changed it). Retry GPU Infra up, or set `GPU_USE_SPOT` to `false` to pay on-demand.
+- **Spot launch failed.** Capacity in `us-west-2a` was missing, or the price was above `spot_max_price` ($1.00 unless you changed it). Retry GPU Infra up.
 - **The box shut itself down.** The idle timer or the 8 hour limit ran. SSM does not count as activity. SSH to port 22 and calls to port 1337 do. GPU Infra up launches another one.
 - **GPU Infra down is not allowed to cancel the spot request.** The same bootstrap apply grants `ec2:CancelSpotInstanceRequests`. Run it from the administrator shell, then run GPU Infra down again.
 - **`/health` is ok and `nvidia-smi` shows no process.** The CUDA runtime did not load, so llama-server kept the model in system RAM. Boot now stops before that, and `/var/log/cloud-init-output.log` shows whether `--list-devices` named a CUDA device.
-ther one.
 - **GPU Infra up did not see `gpu: API is ready`.** The console lags. From a connected client, `curl -fsS --max-time 10 http://10.8.0.14:1337/health`, or `ssh ubuntu@10.8.0.14` from `linux-box` or `desktop-crnncuc`.

@@ -18,29 +18,29 @@ variable "default_vpc_id" {
 
 variable "instance_az" {
   type        = string
-  description = "Availability zone for the instance and, when retained, the model volume. g6e.xlarge spot in us-west-2a is the capacity this stack is sized for. A retained volume cannot move to another zone without a snapshot."
+  description = "Availability zone for the instance and, when retained, the model volume. g6e.2xlarge spot in us-west-2a is the capacity this stack is sized for. A retained volume cannot move to another zone without a snapshot."
   default     = "us-west-2a"
 }
 
 variable "instance_type" {
   type        = string
-  description = "GPU instance type. g6e.xlarge (1x L40S 48 GB, 4 vCPU, 32 GB RAM). The account spot quota is 8 vCPU. Do not launch a second one."
-  default     = "g6e.xlarge"
+  description = "GPU instance type. g6e.2xlarge (1x L40S 48 GB, 8 vCPU, 64 GB RAM). The account spot quota is 8 vCPU, which this uses fully, so never launch a second one."
+  default     = "g6e.2xlarge"
 
   validation {
-    condition     = var.instance_type == "g6e.xlarge"
-    error_message = "instance_type must be g6e.xlarge."
+    condition     = var.instance_type == "g6e.2xlarge"
+    error_message = "instance_type must be g6e.2xlarge."
   }
 }
 
 variable "spot_max_price" {
   type        = string
-  description = "Maximum spot price per hour. g6e.xlarge spot in us-west-2a was about 1.86 on 2026-12-04. The default caps the bid at 1.90. Above the cap, the launch fails. This stack does not launch any other way."
-  default     = "1.90"
+  description = "Maximum spot price per hour. g6e.2xlarge spot in us-west-2a was about 0.59 on 2026-12-06. The default bid is 1.00. Above the cap, the launch fails. This stack does not launch any other way."
+  default     = "1.00"
 
   validation {
     condition     = can(regex("^[0-9]+(\\.[0-9]{1,4})?$", var.spot_max_price)) && tonumber(var.spot_max_price) > 0 && tonumber(var.spot_max_price) <= 2.5
-    error_message = "spot_max_price must be a price per hour from just above 0 through 2.50. g6e.xlarge spot in us-west-2a was about 1.86, and the default bid is 1.90."
+    error_message = "spot_max_price must be a price per hour from just above 0 through 2.50. g6e.2xlarge spot in us-west-2a was about 0.59 on 2026-12-06, and the default bid is 1.00."
   }
 }
 
