@@ -53,6 +53,7 @@ python3 "$root/scripts/render-access.py" \
   "$root/infra/vpn/access.yaml" "$tmp/clients.json" 10.20.0.0/16 10.8.0 199 \
   >"$tmp/rules" 2>"$tmp/warn"
 grep -q "client mac-mini is not active" "$tmp/warn" || fail "missing mac-mini should warn"
+grep -q "client mac-mini-m5 is not active" "$tmp/warn" || fail "missing mac-mini-m5 should warn"
 grep -q "client gpu-server is not active" "$tmp/warn" || fail "missing gpu-server should warn"
 grep -q -- '-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' "$tmp/rules" || fail "established"
 grep -q -- '-d 10.8.0.10 -s 10.8.0.11 -p tcp --dport 1337' "$tmp/rules" || fail "jan rule"
@@ -63,6 +64,9 @@ if grep -q -- '-s 10.8.0.10 -d 10.8.0.11 -p tcp' "$tmp/rules"; then
 fi
 if grep -q '10.8.0.12' "$tmp/rules"; then
   fail "inactive mac-mini was rendered"
+fi
+if grep -q '10.8.0.15' "$tmp/rules"; then
+  fail "inactive mac-mini-m5 was rendered"
 fi
 if grep -E -q '10\.8\.0\.2[0-4][0-9]' "$tmp/rules"; then
   fail "dynamic pool was rendered"
@@ -116,7 +120,7 @@ fi
 grep -q "proto must be tcp or udp" "$tmp/bad.err" || fail "proto error text"
 
 cat >"$tmp/gpu-clients.json" <<'EOF'
-{"linux-box":"10.8.0.11","windows-pc":"10.8.0.10","desktop-crnncuc":"10.8.0.13","mac-mini":"10.8.0.12","gpu-server":"10.8.0.14"}
+{"linux-box":"10.8.0.11","windows-pc":"10.8.0.10","desktop-crnncuc":"10.8.0.13","mac-mini":"10.8.0.12","gpu-server":"10.8.0.14","mac-mini-m5":"10.8.0.15"}
 EOF
 python3 "$root/scripts/render-access.py" \
   "$root/infra/vpn/access.yaml" "$tmp/gpu-clients.json" 10.20.0.0/16 10.8.0 199 \
@@ -138,6 +142,20 @@ if grep -q -- '-d 10.8.0.14 -s 10.8.0.12 -p tcp --dport 22' "$tmp/gpu.rules"; th
 fi
 if grep -q -- '-s 10.8.0.10 -d 10.8.0.11 -p tcp' "$tmp/gpu.rules"; then
   fail "windows-pc must not open tcp to linux-box"
+fi
+grep -q -- '-d 10.8.0.15 -s 10.8.0.11 -p tcp --dport 1337' "$tmp/gpu.rules" || fail "jan from linux-box to mac-mini-m5"
+grep -q -- '-s 10.8.0.11 -d 10.8.0.15 -p icmp --icmp-type echo-request' "$tmp/gpu.rules" || fail "echo to mac-mini-m5"
+if grep -q -- '-d 10.8.0.15 -s 10.8.0.10 -p tcp' "$tmp/gpu.rules"; then
+  fail "windows-pc must not reach mac-mini-m5"
+fi
+if grep -q -- '-d 10.8.0.15 -s 10.8.0.12 -p tcp' "$tmp/gpu.rules"; then
+  fail "mac-mini must not reach mac-mini-m5"
+fi
+if grep -q -- '-d 10.8.0.15 -s 10.8.0.13 -p tcp' "$tmp/gpu.rules"; then
+  fail "desktop-crnncuc must not reach mac-mini-m5"
+fi
+if grep -q -- '-d 10.8.0.15 -p tcp --dport 22' "$tmp/gpu.rules"; then
+  fail "mac-mini-m5 must not accept ssh"
 fi
 
 echo "test-access: ok"

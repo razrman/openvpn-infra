@@ -49,7 +49,7 @@ Traffic between VPN clients, and from clients into the peered VPC, is forwarded 
 | --- | --- |
 | `10.8.0.0/24` | Tunnel. Pushed to clients. Not a default route |
 | `10.8.0.1` | The server |
-| `10.8.0.10`–`10.8.0.199` | Static clients (`ifconfig-push`). Taken: `windows-pc` `.10`, `linux-box` `.11`, `mac-mini` `.12`, `desktop-crnncuc` `.13`, `gpu-server` `.14` |
+| `10.8.0.10`–`10.8.0.199` | Static clients (`ifconfig-push`). Taken: `windows-pc` `.10`, `linux-box` `.11`, `mac-mini` `.12`, `desktop-crnncuc` `.13`, `gpu-server` `.14`, `mac-mini-m5` `.15` |
 | `10.8.0.200`–`10.8.0.249` | Dynamic fallback only, if a certificate connects before its CCD file exists |
 | `172.31.0.0/16` | Account default VPC `vpc-02297ce9cfb0e105d`. The instance lives in the `us-west-2a` subnet. This stack does not create the VPC. Clients are not given a route to it |
 | `10.20.0.0/16` | GoNetLogo VPC CIDR. Pushed to clients when `peer_gonetlogo` is true, whether or not that VPC is up. The GoNetLogo stack owns the peering. Does not overlap the default VPC or the tunnel |
@@ -250,6 +250,8 @@ To let `linux-box` reach a new client on port 1337, add the client, give it a st
 Editing `access.yaml` changes user-data. The next Infra up replaces the instance. Reconnect afterwards. Adding only a client, without a new rule, does not replace the instance. The next sync picks up the new address for rules that already name it.
 
 `to: vpn-server` is the tunnel address `10.8.0.1`, which is input to the server rather than a forwarded packet. Those rules allow TCP 22 on `tun0` only. The current list is `desktop-crnncuc` (`10.8.0.13`) and `linux-box` (`10.8.0.11`). Other clients, including the dynamic pool, are dropped and logged the same way as other denied forwards.
+
+`mac-mini-m5` (`10.8.0.15`) accepts TCP 1337 from `linux-box` only. That is the Jan.ai local API on that machine.
 
 `gpu-server` (`10.8.0.14`) accepts TCP 1337 from `linux-box`, `windows-pc`, `mac-mini`, and `desktop-crnncuc`, and TCP 22 from `linux-box` and `desktop-crnncuc`. Editing `access.yaml` still replaces the VPN instance on the next Infra up. The GPU stack does not push those rules itself.
 
