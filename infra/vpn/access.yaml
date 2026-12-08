@@ -15,6 +15,11 @@ rules:
     to: mac-mini
     proto: tcp
     port: 1337
+  # mac-mini-m5 is 10.8.0.15. Port 1337 is the Jan.ai local API.
+  - from: linux-box
+    to: mac-mini-m5
+    proto: tcp
+    port: 1337
   - from: desktop-crnncuc
     to: vpn-server
     proto: tcp
